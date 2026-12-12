@@ -11,11 +11,12 @@ pluginManagement {
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
     repositories {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") { name = "MavenCentralGoogleMirror" }
+        maven("https://maven.aliyun.com/repository/public") { name = "AliyunPublic" }
+        maven("https://maven.aliyun.com/repository/google") { name = "AliyunGoogle" }
         google()
         mavenCentral()
         gradlePluginPortal()
-        maven("https://maven.aliyun.com/repository/google")
-        maven("https://maven.aliyun.com/repository/public")
     }
 }
 
