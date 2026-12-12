@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
-import '../../app/services/media_notification_service.dart';
 import '../../app/services/island_lyric_service.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/state/settings_island_lyric.dart';
@@ -207,41 +206,6 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                     subtitle: '通过媒体会话发送歌词，供车载蓝牙播放器显示',
                     value: _carBluetoothLyrics.value,
                     onChanged: _setCarBluetoothLyrics,
-                  ),
-                ],
-              ),
-              AppSettingSection(
-                title: '诊断',
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                    child: ValueListenableBuilder<String>(
-                      valueListenable:
-                          MediaNotificationService.debugSummary,
-                      builder: (context, summary, _) {
-                        final theme = Theme.of(context);
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              summary,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '副屏/车机歌词反复闪烁时看这里：三项都在每秒 0.2 次'
-                              '以内仍闪，说明是车机桌面自身的动画；某一项明显偏高'
-                              '就是它在推着车机重画。',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
                   ),
                 ],
               ),
