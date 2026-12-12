@@ -211,6 +211,29 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                 ],
               ),
               AppSettingSection(
+                title: '副屏歌词',
+                children: [
+                  ValueListenableBuilder<bool>(
+                    valueListenable:
+                        MediaNotificationSettings.freezeSessionMetadata,
+                    builder: (context, freeze, _) {
+                      return AppSettingSwitchTile(
+                        title: '副屏歌词防跳（冻结会话元数据）',
+                        subtitle: '播放中歌名/歌手/封面不再随歌词变化，歌词改由'
+                            '一条独立通知下发，车机桌面不会每来一句歌词就重放'
+                            '一次入场动画；若车机因此看不到歌词，关掉它就行',
+                        value: freeze,
+                        onChanged: (value) {
+                          MediaNotificationSettings.setFreezeSessionMetadata(
+                            value,
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ],
+              ),
+              AppSettingSection(
                 title: '诊断',
                 children: [
                   Padding(

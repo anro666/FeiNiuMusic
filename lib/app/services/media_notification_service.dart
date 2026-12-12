@@ -16,6 +16,7 @@ import '../state/song_state.dart';
 import '../state/settings_state.dart';
 import 'android_platform_service.dart';
 import 'cover_local_cache.dart';
+import 'lyric_mirror_service.dart';
 import 'media_notification_metadata.dart';
 import 'player_service.dart';
 
@@ -265,6 +266,9 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     MediaNotificationSettings.carBluetoothLyrics.addListener(
       _onNotificationSettingsChanged,
     );
+    MediaNotificationSettings.freezeSessionMetadata.addListener(
+      _onFreezeMetadataChanged,
+    );
     _currentLyricLine = LyricsService.instance.currentLineText.value;
     _pendingLyricLine = _currentLyricLine;
     _loadPlatformCapabilities();
@@ -427,10 +431,19 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     song,
     current: current,
     isAndroid: io.Platform.isAndroid,
+    // 「副屏歌词防跳」开启时，元数据里一个歌词字段都不带：把 showLyrics 与
+    // carLyrics 一并按关闭处理，title 恒为歌名、artist 恒为歌手，于是播放
+    // 期间同一次歌词换行产生的 itemKey 完全相同，[_syncMediaItem] 会直接
+    // 去重丢弃，不再往车机发任何「元数据变了」的信号。歌词改由
+    // LyricMirrorService 的独立通知下发。
     isPlaying: player.snapshot.value.isPlaying,
-    showLyrics: MediaNotificationSettings.showLyrics.value,
+    showLyrics:
+        MediaNotificationSettings.showLyrics.value &&
+        !MediaNotificationSettings.freezeSessionMetadata.value,
     lyricOnTop: MediaNotificationSettings.lyricOnTop.value,
-    carLyricsEnabled: MediaNotificationSettings.carBluetoothLyrics.value,
+    carLyricsEnabled:
+        MediaNotificationSettings.carBluetoothLyrics.value &&
+        !MediaNotificationSettings.freezeSessionMetadata.value,
     lyricLine: _currentLyricLine,
     // 用已发布的歌词行（而不是直接读 LyricsService），和标题保持一致：
     // 否则播放进度快照触发的发布会把尚未合并的新歌词提前发出去。
@@ -997,6 +1010,11 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       _lyricPublishTimer?.cancel();
       _lyricPublishTimer = null;
       _debugLog('song changed to ${snap.song?.title ?? 'none'}');
+      // 冻结模式下独立通知要跟着换歌（歌名 / 歌手变了），暂停 / 恢复也要把
+      // 状态同步过去。update() 内部有去重键，高频快照不会造成重复发通知。
+      if (MediaNotificationSettings.freezeSessionMetadata.value) {
+        _pushMirrorLyric();
+      }
     }
 
     if (songChanged) {
@@ -1305,6 +1323,39 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _currentLyricLine = _pendingLyricLine;
     _dbgLyric++;
     _startDebugCounter();
+    // 元数据冻结时，歌词只走独立通知；[_syncMediaItem] 会因为 itemKey 不变
+    // 直接返回，不会给车机发任何会话事件。
+    if (MediaNotificationSettings.freezeSessionMetadata.value) {
+      _pushMirrorLyric();
+    }
+    _syncMediaItem();
+  }
+
+  /// 把当前歌名 / 歌手 / 歌词行推给「副屏歌词」独立通知。
+  void _pushMirrorLyric() {
+    final snap = player.snapshot.value;
+    final song = snap.song;
+    if (song == null) {
+      LyricMirrorService.instance.hide();
+      return;
+    }
+    LyricMirrorService.instance.update(
+      title: song.title,
+      artist: song.artistDisplayName,
+      line: _currentLyricLine ?? '',
+      isPlaying: snap.isPlaying,
+    );
+  }
+
+  /// 「副屏歌词防跳」开关变化：清掉指纹让元数据重新发布一次（带 / 不带歌词
+  /// 两种形态都要立刻生效），并同步一次独立通知。
+  void _onFreezeMetadataChanged() {
+    _lastMediaItemKey = null;
+    if (MediaNotificationSettings.freezeSessionMetadata.value) {
+      _pushMirrorLyric();
+    } else {
+      LyricMirrorService.instance.hide();
+    }
     _syncMediaItem();
   }
 
