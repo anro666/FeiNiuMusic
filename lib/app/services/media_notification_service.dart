@@ -157,6 +157,37 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   Timer? _playbackHeartbeatTimer;
   static const Duration _playbackHeartbeatInterval = Duration(seconds: 10);
 
+  // ---------------------------------------------------------------------
+  // 诊断计数：用来在没有电脑、抓不了 logcat 的情况下，直接在设置页看到
+  // 「每秒往车机发了几次会话事件」。只做计数，不改变任何发布行为。
+  // ---------------------------------------------------------------------
+  /// 供设置页展示的实时摘要，每 [_debugTickInterval] 刷新一次。
+  static final ValueNotifier<String> debugSummary = ValueNotifier<String>(
+    '还没有数据，播放一首歌后会显示',
+  );
+
+  int _dbgItem = 0;
+  int _dbgState = 0;
+  int _dbgLyric = 0;
+  Timer? _debugTimer;
+  static const Duration _debugTickInterval = Duration(seconds: 5);
+
+  void _startDebugCounter() {
+    if (_debugTimer != null) return;
+    _debugTimer = Timer.periodic(_debugTickInterval, (_) {
+      final span = _debugTickInterval.inMilliseconds / 1000.0;
+      String perMin(int n) => (n * 60.0 / span).toStringAsFixed(1);
+      debugSummary.value =
+          '元数据 ${perMin(_dbgItem)} 次/分'
+          ' · 播放状态 ${perMin(_dbgState)} 次/分'
+          ' · 歌词行 ${perMin(_dbgLyric)} 次/分'
+          '（采样 ${span.toStringAsFixed(0)} 秒）';
+      _dbgItem = 0;
+      _dbgState = 0;
+      _dbgLyric = 0;
+    });
+  }
+
   /// 上一次发布播放状态时的进度与时刻，用于识别「用户拖动进度条」这种
   /// 外推算不出来的跳变。
   Duration _lastPublishedPosition = Duration.zero;
@@ -1160,6 +1191,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
           ].join('|');
     if (itemKey == _lastMediaItemKey) return;
     _lastMediaItemKey = itemKey;
+    _dbgItem++;
+    _startDebugCounter();
     mediaItem.add(item);
   }
 
@@ -1193,6 +1226,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     }
     _lastPlaybackStateKey = stateKey;
     _markStatePublished(snap);
+    _dbgState++;
+    _startDebugCounter();
     playbackState.add(next);
     _refreshPlaybackHeartbeat(snap.isPlaying);
   }
@@ -1261,6 +1296,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _lyricPublishTimer = null;
     if (_pendingLyricLine == _currentLyricLine) return;
     _currentLyricLine = _pendingLyricLine;
+    _dbgLyric++;
+    _startDebugCounter();
     _syncMediaItem();
   }
 
