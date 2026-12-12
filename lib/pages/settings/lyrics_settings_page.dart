@@ -207,24 +207,6 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                     value: _carBluetoothLyrics.value,
                     onChanged: _setCarBluetoothLyrics,
                   ),
-                  if (_carBluetoothLyrics.value)
-                    ValueListenableBuilder<bool>(
-                      valueListenable:
-                          MediaNotificationSettings.carLyricsKeepCover,
-                      builder: (context, keepCover, _) {
-                        return AppSettingSwitchTile(
-                          title: '歌词刷新时保持封面',
-                          subtitle: '歌词每换一行不再重发专辑封面，避免车机跟着'
-                              '歌词反复刷新封面；若车机封面因此变空白请关闭',
-                          value: keepCover,
-                          onChanged: (value) {
-                            MediaNotificationSettings.setCarLyricsKeepCover(
-                              value,
-                            );
-                          },
-                        );
-                      },
-                    ),
                 ],
               ),
               AppSettingSection(
