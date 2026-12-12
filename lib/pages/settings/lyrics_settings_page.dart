@@ -4,6 +4,7 @@ import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
 import '../../app/services/media_notification_service.dart';
 import '../../app/services/island_lyric_service.dart';
+import '../../app/services/lyric_window_bridge.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/state/settings_island_lyric.dart';
 import '../../app/state/settings_state.dart';
@@ -213,15 +214,39 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
               AppSettingSection(
                 title: '副屏歌词',
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '车机副屏把「副屏歌词」当作独立窗口显示时，歌词由飞牛自己'
+                          '渲染，不经过系统媒体会话，所以不会每换一句就整页跳一次。'
+                          '装好后在车机副屏/桌面的应用列表里选择「副屏歌词」即可。',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: () => LyricWindowBridge.instance.open(),
+                          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                          label: const Text('打开副屏歌词窗口（预览）'),
+                        ),
+                      ],
+                    ),
+                  ),
                   ValueListenableBuilder<bool>(
                     valueListenable:
                         MediaNotificationSettings.freezeSessionMetadata,
                     builder: (context, freeze, _) {
                       return AppSettingSwitchTile(
                         title: '副屏歌词防跳（冻结会话元数据）',
-                        subtitle: '播放中歌名/歌手/封面不再随歌词变化，歌词改由'
-                            '一条独立通知下发，车机桌面不会每来一句歌词就重放'
-                            '一次入场动画；若车机因此看不到歌词，关掉它就行',
+                        subtitle: '仅在「直接用跑跑桌面自带的副屏歌词区」时才需要：'
+                            '冻结后车机不会每句重放入场动画，但副屏也收不到歌词。'
+                            '改用上面的「副屏歌词」独立窗口后请关掉它',
                         value: freeze,
                         onChanged: (value) {
                           MediaNotificationSettings.setFreezeSessionMetadata(

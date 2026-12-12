@@ -88,6 +88,24 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 副屏歌词窗口：独立 launcher 入口（桌面/车机应用列表里显示为
+             「副屏歌词」图标），由车机副屏作为独立窗口拉起，飞牛自己渲染
+             滚动歌词，不经过系统媒体会话，因此不会触发车机桌面「每句歌词
+             重放一次入场动画」。实现对齐酷狗 car 版 LyricActivity。
+             与 MainActivity 共用 taskAffinity=""，singleTask 保证单实例。 -->
+        <activity
+            android:name=".LyricWindowActivity"
+            android:label="副屏歌词"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/LyricWindowTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

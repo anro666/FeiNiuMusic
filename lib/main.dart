@@ -18,6 +18,7 @@ import 'app/services/debug_log_service.dart';
 import 'app/services/desktop_tray_service.dart';
 import 'app/services/fn_auto_reconnect_service.dart';
 import 'app/services/island_lyric_service.dart';
+import 'app/services/lyric_window_bridge.dart';
 import 'app/services/macos_status_bar_service.dart';
 import 'app/services/macos_app_exit_service.dart';
 import 'app/services/player_service.dart';
@@ -190,6 +191,10 @@ Future<void> main(List<String> args) async {
   await IslandLyricSettings.ensureLoaded();
   if (Platform.isAndroid) {
     IslandLyricService.start();
+    // 副屏歌词窗口桥：车机副屏把「副屏歌词」作为独立窗口拉起时，由本桥把
+    // 歌词行推进进程内单例，原生窗口即时渲染。不经过媒体会话，所以车机
+    // 桌面不会因歌词换行而重放入场动画。
+    LyricWindowBridge.instance.start();
   }
   // 数据源匹配设置 + 服务端增强（FnMusicEnhance）设置：启动时加载。
   await MatchSettings.ensureLoaded();

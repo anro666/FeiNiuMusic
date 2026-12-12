@@ -15,6 +15,15 @@
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
     </style>
+    <!-- 副屏歌词窗口：纯黑全屏、无标题栏、无状态栏。
+         车机副屏作为独立窗口拉起时不希望出现任何系统装饰。 -->
+    <style name="LyricWindowTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
     <!-- uCrop screen. Without an explicit non-fullscreen theme, the toolbar
          sits under the status bar / camera cutout on modern phones so the
          confirm / cancel icons become nearly untappable.

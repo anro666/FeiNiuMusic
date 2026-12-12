@@ -44,6 +44,7 @@ class MainActivity : AudioServiceActivity() {
     private val islandLyricChannelName = "com.feiniu.music/island_lyric"
     private val islandShizukuChannelName = "com.feiniu.music/island_lyric_shizuku"
     private val castVolumeChannelName = "com.feiniu.music/cast_volume"
+    private val lyricWindowChannelName = "com.feiniu.music/lyric_window"
     private val notificationId = 10010
     private val notificationChannelId = "meizu_lyric_channel"
     private var flagShowTicker: Int? = null
@@ -325,6 +326,40 @@ class MainActivity : AudioServiceActivity() {
                 "openOverlaySettings" -> result.success(overlayTrackChange.openOverlaySettings())
                 "showPermissionToast" -> {
                     overlayTrackChange.showPermissionToast()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 副屏歌词窗口数据通道：Flutter 侧把当前歌词行推进进程内单例
+        // [LyricBridge]，LyricWindowActivity 注册监听后即时刷新。整条链路
+        // 不经过系统媒体会话，因此不会触发车机桌面「每句歌词重放入场动画」。
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            lyricWindowChannelName
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    LyricBridge.update(
+                        LyricBridge.State(
+                            title = call.argument<String>("title") ?: "",
+                            artist = call.argument<String>("artist") ?: "",
+                            line = call.argument<String>("line") ?: "",
+                            prev = call.argument<String>("prev") ?: "",
+                            next = call.argument<String>("next") ?: "",
+                            isPlaying = call.argument<Boolean>("isPlaying") ?: false
+                        )
+                    )
+                    result.success(null)
+                }
+                "isOpen" -> result.success(LyricWindowActivity.isOpen)
+                "open" -> {
+                    // 设置页「预览」按钮：直接拉起副屏歌词窗口，方便先在手机上
+                    // 确认字号 / 布局，再决定是否在车机副屏里使用。
+                    startActivity(
+                        Intent(this@MainActivity, LyricWindowActivity::class.java)
+                    )
                     result.success(null)
                 }
                 else -> result.notImplemented()
