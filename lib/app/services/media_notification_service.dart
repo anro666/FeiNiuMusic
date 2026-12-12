@@ -141,11 +141,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   String? _lastMediaItemKey;
   String? _lastPlaybackStateKey;
 
-  /// 上一份已发布 MediaItem 的「歌曲级字段」指纹（不含歌词行）。用于判断
-  /// 本次更新是否只是歌词行变化：是则不再重发封面，避免车机每来一行歌词
-  /// 就重新加载并重绘一次专辑封面。
-  String? _lastSongFingerprint;
-
   /// 歌词行合并定时器：连续歌词行（逐字歌词、快速切行）合并成一次发布，
   /// 避免把车机刷成连帧。尾随触发，保证最后一行不会丢。
   Timer? _lyricPublishTimer;
@@ -154,6 +149,18 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   /// 播放进度快照触发的 [_syncMediaItem] 不会抢先把新歌词发出去。
   String? _pendingLyricLine;
   static const Duration _lyricPublishDebounce = Duration(milliseconds: 250);
+
+  /// 播放状态心跳：只在「播放中」定时补发一次播放状态，用来校正外推出来的
+  /// 进度。真实值是 [PlaybackState.speed] + `updatePosition`，SystemUI 与
+  /// Android 媒体会话客户端会按 speed 外推，因此不需要跟着播放器 250ms 的
+  /// 快照节奏发事件。
+  Timer? _playbackHeartbeatTimer;
+  static const Duration _playbackHeartbeatInterval = Duration(seconds: 10);
+
+  /// 上一次发布播放状态时的进度与时刻，用于识别「用户拖动进度条」这种
+  /// 外推算不出来的跳变。
+  Duration _lastPublishedPosition = Duration.zero;
+  DateTime? _lastStatePublishAt;
   bool _supportsCustomActions = true;
   bool _notificationPermissionRequested = false;
 
@@ -218,9 +225,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       _onNotificationSettingsChanged,
     );
     MediaNotificationSettings.carBluetoothLyrics.addListener(
-      _onNotificationSettingsChanged,
-    );
-    MediaNotificationSettings.carLyricsKeepCover.addListener(
       _onNotificationSettingsChanged,
     );
     _currentLyricLine = LyricsService.instance.currentLineText.value;
@@ -354,18 +358,10 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   /// artCacheFile 让原生侧内嵌 ALBUM_ART Bitmap，妙播媒体卡片直接读内嵌
   /// Bitmap。队列/浏览条目（[current] 为 false）仍用 content://，供
   /// Android Auto 等外部进程读取。
-  ///
-  /// [includeArt] 为 false 时不带任何封面字段（artUri / artHeaders 均为
-  /// null）。仅用于「只有歌词行变化」的元数据更新：车机在收到带封面的
-  /// Metadata 时会重新拉取并重绘封面，于是表现为每来一行歌词封面闪一次。
-  MediaItem _itemFromSong(
-    SongEntity song, {
-    bool current = false,
-    bool includeArt = true,
-  }) {
+  MediaItem _itemFromSong(SongEntity song, {bool current = false}) {
     // artUri: 当前曲目优先 file:// 本地路径；队列/浏览用 content://。
     Uri? artUri;
-    if (includeArt && song.coverId != null && song.coverId!.isNotEmpty) {
+    if (song.coverId != null && song.coverId!.isNotEmpty) {
       if (current && _cachedCoverPath != null && _cachedCoverPath!.isNotEmpty) {
         artUri = Uri.file(_cachedCoverPath!);
       } else if (_cachedCoverUri != null) {
@@ -962,7 +958,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       _pendingLyricLine = null;
       _lyricPublishTimer?.cancel();
       _lyricPublishTimer = null;
-      _lastSongFingerprint = null;
       _debugLog('song changed to ${snap.song?.title ?? 'none'}');
     }
 
@@ -1131,22 +1126,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     return _stableRoamQueue!;
   }
 
-  /// 歌曲级字段指纹（不含歌词行与播放进度）。指纹未变即说明本次发布只
-  /// 由歌词行变化触发。
-  String _songFingerprint(SongEntity song) => [
-    song.id,
-    song.title,
-    song.artistDisplayName,
-    song.albumDisplayName,
-    song.durationMs ?? -1,
-    player.snapshot.value.isPlaying,
-    MediaNotificationSettings.showLyrics.value,
-    MediaNotificationSettings.lyricOnTop.value,
-    MediaNotificationSettings.carBluetoothLyrics.value,
-    _cachedCoverPath ?? '',
-    _cachedCoverUri?.toString() ?? '',
-  ].join('|');
-
   void _syncMediaItem() {
     final current = player.snapshot.value.song;
     // 封面解析中：等 _publishWithLocalArt 拿到本地封面（content://，原生侧
@@ -1159,19 +1138,11 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
         _coverResolving) {
       return;
     }
-    final fingerprint = current == null ? null : _songFingerprint(current);
-    // 指纹与上次发布相同 ⇒ 这次只可能是歌词行变化。车载歌词场景下车机
-    // 每收到一份带封面的 Metadata 就会重新拉图并重绘，于是每来一行歌词
-    // 封面就闪一次；此时改发不含封面的 Metadata，歌词照常更新，封面保持
-    // 车机上一次渲染的结果不动。
-    final suppressArt =
-        fingerprint != null &&
-        fingerprint == _lastSongFingerprint &&
-        MediaNotificationSettings.carBluetoothLyrics.value &&
-        MediaNotificationSettings.carLyricsKeepCover.value;
-    _lastSongFingerprint = fingerprint;
+    // 注意：歌词行更新时封面必须照常带上。实测某些车机拿到「无封面」的
+    // Metadata 会切到自己的缺省封面版式，反而制造出「每行歌词换一次版式」
+    // 的闪烁，因此这里不做任何封面裁剪。
     final item = current != null
-        ? _itemFromSong(current, current: true, includeArt: !suppressArt)
+        ? _itemFromSong(current, current: true)
         : null;
     // itemKey 必须包含车载歌词行：当「通知显示歌词」关闭时，title/artist/
     // displaySubtitle 不含歌词，连续歌词行会产生相同 itemKey 被去重吞掉，
@@ -1194,14 +1165,16 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
 
   void _syncPlaybackState(PlaybackSnapshot snap) {
     final next = _stateFromSnap(snap);
+    // 发布键刻意不含 position / bufferedPosition：播放进度每 250ms 都在变，
+    // 把它们算进去等于「每秒给车机发 4 次会话事件」。车机会把每一次会话事件
+    // 当成一次刷新，重新走一遍入库动画（封面墙收拢、卡片重绘），表现就是
+    // 封面跟着不停闪。进度本身由 speed + updatePosition 外推，不需要事件驱动。
     final stateKey = [
       snap.song?.id ?? '',
       snap.index,
       snap.isPlaying,
       next.processingState.name,
       next.queueIndex,
-      snap.position.inMilliseconds,
-      snap.bufferedPosition.inMilliseconds,
       snap.duration?.inMilliseconds ?? -1,
       player.speed.value,
       _isFavorite,
@@ -1212,9 +1185,58 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       MediaNotificationSettings.carBluetoothLyrics.value,
       _supportsCustomActions,
     ].join('|');
-    if (stateKey == _lastPlaybackStateKey) return;
+    // 拖动进度条 / 切歌跳转这类跳变外推不出来，必须真发一次状态。
+    final seeked = _isPositionJump(snap);
+    if (stateKey == _lastPlaybackStateKey && !seeked) {
+      _refreshPlaybackHeartbeat(snap.isPlaying);
+      return;
+    }
     _lastPlaybackStateKey = stateKey;
+    _markStatePublished(snap);
     playbackState.add(next);
+    _refreshPlaybackHeartbeat(snap.isPlaying);
+  }
+
+  /// 当前进度与「上次发布点 + 已过时间 × 倍速」偏差过大 ⇒ 视为一次跳转。
+  bool _isPositionJump(PlaybackSnapshot snap) {
+    final publishedAt = _lastStatePublishAt;
+    if (publishedAt == null) return true;
+    // 暂停时进度本来就不走，若还按倍速外推会算出巨大偏差，把每一次暂停期
+    // 间的事件都误判成跳转。
+    final speed = snap.isPlaying ? player.speed.value : 0.0;
+    final elapsedMs = DateTime.now().difference(publishedAt).inMilliseconds;
+    final expectedMs =
+        _lastPublishedPosition.inMilliseconds + (elapsedMs * speed).round();
+    return (snap.position.inMilliseconds - expectedMs).abs() > 2500;
+  }
+
+  void _markStatePublished(PlaybackSnapshot snap) {
+    _lastPublishedPosition = snap.position;
+    _lastStatePublishAt = DateTime.now();
+  }
+
+  /// 播放中每 [_playbackHeartbeatInterval] 兜底校正一次进度；暂停/停止时
+  /// 直接停掉，避免待机状态下还往车机发事件。
+  void _refreshPlaybackHeartbeat(bool playing) {
+    if (!playing) {
+      _playbackHeartbeatTimer?.cancel();
+      _playbackHeartbeatTimer = null;
+      return;
+    }
+    if (_playbackHeartbeatTimer != null) return;
+    _playbackHeartbeatTimer = Timer.periodic(
+      _playbackHeartbeatInterval,
+      (timer) {
+        final snap = player.snapshot.value;
+        if (!snap.isPlaying) {
+          timer.cancel();
+          _playbackHeartbeatTimer = null;
+          return;
+        }
+        _markStatePublished(snap);
+        playbackState.add(_stateFromSnap(snap));
+      },
+    );
   }
 
   void _onLyricLineChanged() {
@@ -1251,9 +1273,11 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _pendingLyricLine = _currentLyricLine;
     _lyricPublishTimer?.cancel();
     _lyricPublishTimer = null;
-    // 设置变了要重发完整元数据（含封面），清掉指纹避免被当成「纯歌词更新」。
-    _lastSongFingerprint = null;
+    // 设置变了要重发完整元数据（含封面），同时立刻重发一次播放状态，
+    // 让车机/通知栏上的按钮与文案同步（这是用户操作，允许发事件）。
     _syncMediaItem();
+    _lastPlaybackStateKey = null;
+    _markStatePublished(player.snapshot.value);
     playbackState.add(_stateFromSnap(player.snapshot.value));
   }
 
