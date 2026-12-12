@@ -140,6 +140,20 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   List<SongEntity>? _stableRoamQueue;
   String? _lastMediaItemKey;
   String? _lastPlaybackStateKey;
+
+  /// 上一份已发布 MediaItem 的「歌曲级字段」指纹（不含歌词行）。用于判断
+  /// 本次更新是否只是歌词行变化：是则不再重发封面，避免车机每来一行歌词
+  /// 就重新加载并重绘一次专辑封面。
+  String? _lastSongFingerprint;
+
+  /// 歌词行合并定时器：连续歌词行（逐字歌词、快速切行）合并成一次发布，
+  /// 避免把车机刷成连帧。尾随触发，保证最后一行不会丢。
+  Timer? _lyricPublishTimer;
+
+  /// 已合并、尚未发布的歌词行。发布时才写入 [_currentLyricLine]，这样
+  /// 播放进度快照触发的 [_syncMediaItem] 不会抢先把新歌词发出去。
+  String? _pendingLyricLine;
+  static const Duration _lyricPublishDebounce = Duration(milliseconds: 250);
   bool _supportsCustomActions = true;
   bool _notificationPermissionRequested = false;
 
@@ -206,7 +220,11 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     MediaNotificationSettings.carBluetoothLyrics.addListener(
       _onNotificationSettingsChanged,
     );
+    MediaNotificationSettings.carLyricsKeepCover.addListener(
+      _onNotificationSettingsChanged,
+    );
     _currentLyricLine = LyricsService.instance.currentLineText.value;
+    _pendingLyricLine = _currentLyricLine;
     _loadPlatformCapabilities();
     _syncFromPlayer();
   }
@@ -336,10 +354,18 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   /// artCacheFile 让原生侧内嵌 ALBUM_ART Bitmap，妙播媒体卡片直接读内嵌
   /// Bitmap。队列/浏览条目（[current] 为 false）仍用 content://，供
   /// Android Auto 等外部进程读取。
-  MediaItem _itemFromSong(SongEntity song, {bool current = false}) {
+  ///
+  /// [includeArt] 为 false 时不带任何封面字段（artUri / artHeaders 均为
+  /// null）。仅用于「只有歌词行变化」的元数据更新：车机在收到带封面的
+  /// Metadata 时会重新拉取并重绘封面，于是表现为每来一行歌词封面闪一次。
+  MediaItem _itemFromSong(
+    SongEntity song, {
+    bool current = false,
+    bool includeArt = true,
+  }) {
     // artUri: 当前曲目优先 file:// 本地路径；队列/浏览用 content://。
     Uri? artUri;
-    if (song.coverId != null && song.coverId!.isNotEmpty) {
+    if (includeArt && song.coverId != null && song.coverId!.isNotEmpty) {
       if (current && _cachedCoverPath != null && _cachedCoverPath!.isNotEmpty) {
         artUri = Uri.file(_cachedCoverPath!);
       } else if (_cachedCoverUri != null) {
@@ -372,9 +398,13 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     lyricOnTop: MediaNotificationSettings.lyricOnTop.value,
     carLyricsEnabled: MediaNotificationSettings.carBluetoothLyrics.value,
     lyricLine: _currentLyricLine,
-    carLyricLine: LyricsService.instance.currentLineText.value,
+    // 用已发布的歌词行（而不是直接读 LyricsService），和标题保持一致：
+    // 否则播放进度快照触发的发布会把尚未合并的新歌词提前发出去。
+    carLyricLine: _currentLyricLine,
     artUri: artUri,
-    artHeaders: FeiNiuApiClient.imageAuthHeaders(),
+    // 没有 artUri 时不带认证头：否则 audio_service 会按「需要鉴权的封面」
+    // 走网络加载分支，多一次无效请求。
+    artHeaders: artUri == null ? null : FeiNiuApiClient.imageAuthHeaders(),
   );
 
   List<MediaItem> _rootBrowseItems() {
@@ -929,6 +959,10 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     if (songId != _lastSongId) {
       _lastSongId = songId;
       _currentLyricLine = null;
+      _pendingLyricLine = null;
+      _lyricPublishTimer?.cancel();
+      _lyricPublishTimer = null;
+      _lastSongFingerprint = null;
       _debugLog('song changed to ${snap.song?.title ?? 'none'}');
     }
 
@@ -1097,6 +1131,22 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     return _stableRoamQueue!;
   }
 
+  /// 歌曲级字段指纹（不含歌词行与播放进度）。指纹未变即说明本次发布只
+  /// 由歌词行变化触发。
+  String _songFingerprint(SongEntity song) => [
+    song.id,
+    song.title,
+    song.artistDisplayName,
+    song.albumDisplayName,
+    song.durationMs ?? -1,
+    player.snapshot.value.isPlaying,
+    MediaNotificationSettings.showLyrics.value,
+    MediaNotificationSettings.lyricOnTop.value,
+    MediaNotificationSettings.carBluetoothLyrics.value,
+    _cachedCoverPath ?? '',
+    _cachedCoverUri?.toString() ?? '',
+  ].join('|');
+
   void _syncMediaItem() {
     final current = player.snapshot.value.song;
     // 封面解析中：等 _publishWithLocalArt 拿到本地封面（content://，原生侧
@@ -1109,7 +1159,20 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
         _coverResolving) {
       return;
     }
-    final item = current != null ? _itemFromSong(current, current: true) : null;
+    final fingerprint = current == null ? null : _songFingerprint(current);
+    // 指纹与上次发布相同 ⇒ 这次只可能是歌词行变化。车载歌词场景下车机
+    // 每收到一份带封面的 Metadata 就会重新拉图并重绘，于是每来一行歌词
+    // 封面就闪一次；此时改发不含封面的 Metadata，歌词照常更新，封面保持
+    // 车机上一次渲染的结果不动。
+    final suppressArt =
+        fingerprint != null &&
+        fingerprint == _lastSongFingerprint &&
+        MediaNotificationSettings.carBluetoothLyrics.value &&
+        MediaNotificationSettings.carLyricsKeepCover.value;
+    _lastSongFingerprint = fingerprint;
+    final item = current != null
+        ? _itemFromSong(current, current: true, includeArt: !suppressArt)
+        : null;
     // itemKey 必须包含车载歌词行：当「通知显示歌词」关闭时，title/artist/
     // displaySubtitle 不含歌词，连续歌词行会产生相同 itemKey 被去重吞掉，
     // 导致车机收不到歌词更新。
@@ -1155,9 +1218,28 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   }
 
   void _onLyricLineChanged() {
-    _currentLyricLine = LyricsService.instance.currentLineText.value;
+    final next = LyricsService.instance.currentLineText.value;
+    // 同一行歌词重复通知（逐字歌词、翻译行回退）直接丢弃，否则会白白
+    // 触发一次 MediaItem 发布。
+    if (next == _pendingLyricLine) return;
+    _pendingLyricLine = next;
+    // 合并连续歌词行：短时间内的多次切行压成一次发布，避免车机连帧刷新。
+    // 播放进度快照触发的 _syncMediaItem 用的是已发布的 _currentLyricLine，
+    // 不会抢先把新歌词发出去，因此这里的合并是有效的。
+    _lyricPublishTimer?.cancel();
+    _lyricPublishTimer = Timer(_lyricPublishDebounce, _flushLyricLine);
+    // 注意：这里不再同步 PlaybackState。播放状态本来就随播放进度快照
+    // 周期性发布，歌词行再补发一次会让同一次歌词切换产生两个会话事件，
+    // 车机侧表现为卡片被刷新两次。
+  }
+
+  /// 把待发布歌词行落实并发布一次 MediaItem。
+  void _flushLyricLine() {
+    _lyricPublishTimer?.cancel();
+    _lyricPublishTimer = null;
+    if (_pendingLyricLine == _currentLyricLine) return;
+    _currentLyricLine = _pendingLyricLine;
     _syncMediaItem();
-    _syncPlaybackState(player.snapshot.value);
   }
 
   void _onNotificationSettingsChanged() {
@@ -1166,6 +1248,11 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     } else {
       _currentLyricLine = LyricsService.instance.currentLineText.value;
     }
+    _pendingLyricLine = _currentLyricLine;
+    _lyricPublishTimer?.cancel();
+    _lyricPublishTimer = null;
+    // 设置变了要重发完整元数据（含封面），清掉指纹避免被当成「纯歌词更新」。
+    _lastSongFingerprint = null;
     _syncMediaItem();
     playbackState.add(_stateFromSnap(player.snapshot.value));
   }
