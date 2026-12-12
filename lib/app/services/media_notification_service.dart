@@ -19,6 +19,17 @@ import 'cover_local_cache.dart';
 import 'media_notification_metadata.dart';
 import 'player_service.dart';
 
+/// 诊断计数器的对外出口。
+///
+/// 计数器本体在内部的 audio handler 里（[MediaNotificationService] 只是个
+/// 静态外壳，真正干活的是文件后半段的 `_FeiNiuAudioHandler`），所以这里用
+/// 顶层变量暴露给设置页，不挂在任何一个类上，避免再次出现「成员挂在内部
+/// 类上、外部按公有类名引用」的错位。
+///
+/// 每 5 秒刷新一次，格式形如「元数据 18.0 次/分 · 播放状态 6.0 次/分 …」。
+final ValueNotifier<String> mediaNotificationDebugSummary =
+    ValueNotifier<String>('还没有数据，播放一首歌后会显示');
+
 class MediaNotificationService {
   static AudioHandler? _audioHandler;
   static VoidCallback? _initListener;
@@ -160,12 +171,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   // ---------------------------------------------------------------------
   // 诊断计数：用来在没有电脑、抓不了 logcat 的情况下，直接在设置页看到
   // 「每秒往车机发了几次会话事件」。只做计数，不改变任何发布行为。
+  // 对外暴露的是文件顶部的 [mediaNotificationDebugSummary]。
   // ---------------------------------------------------------------------
-  /// 供设置页展示的实时摘要，每 [_debugTickInterval] 刷新一次。
-  static final ValueNotifier<String> debugSummary = ValueNotifier<String>(
-    '还没有数据，播放一首歌后会显示',
-  );
-
   int _dbgItem = 0;
   int _dbgState = 0;
   int _dbgLyric = 0;
@@ -177,7 +184,7 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _debugTimer = Timer.periodic(_debugTickInterval, (_) {
       final span = _debugTickInterval.inMilliseconds / 1000.0;
       String perMin(int n) => (n * 60.0 / span).toStringAsFixed(1);
-      debugSummary.value =
+      mediaNotificationDebugSummary.value =
           '元数据 ${perMin(_dbgItem)} 次/分'
           ' · 播放状态 ${perMin(_dbgState)} 次/分'
           ' · 歌词行 ${perMin(_dbgLyric)} 次/分'

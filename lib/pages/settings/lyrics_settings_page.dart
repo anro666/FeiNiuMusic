@@ -216,8 +216,7 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                     child: ValueListenableBuilder<String>(
-                      valueListenable:
-                          MediaNotificationService.debugSummary,
+                      valueListenable: mediaNotificationDebugSummary,
                       builder: (context, summary, _) {
                         final theme = Theme.of(context);
                         return Column(
