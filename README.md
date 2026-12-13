@@ -5,6 +5,7 @@
 基于 [NagoMusic](https://github.com/Keduoli03/NagoMusic) 项目深度魔改适配。
 
 ## 功能
+此项目为适配零跑用跑跑桌面专版主要修复歌词跳专辑现象
 
 ### 连接与账号
 
