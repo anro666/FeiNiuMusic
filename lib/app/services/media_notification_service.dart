@@ -17,6 +17,7 @@ import '../state/settings_state.dart';
 import 'android_platform_service.dart';
 import 'car_home_lyrics_service.dart';
 import 'cover_local_cache.dart';
+import 'leapmotor_wheel_keys.dart';
 import 'media_notification_metadata.dart';
 import 'player_service.dart';
 
@@ -1341,15 +1342,19 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   // ---- 通知按钮回调 ----
 
   @override
-  Future<void> skipToNext() {
+  Future<void> skipToNext() async {
+    // 零跑 2024+ 会把同一次方控按键再发一条普通媒体键；车机广播已经执行过时
+    // 这里必须丢弃，否则一次按键切两首。开关关闭时该方法恒为 true。
+    if (!await LeapmotorWheelKeys.instance.claimNext()) return;
     _debugLog('skipToNext action');
-    return player.next();
+    await player.next();
   }
 
   @override
-  Future<void> skipToPrevious() {
+  Future<void> skipToPrevious() async {
+    if (!await LeapmotorWheelKeys.instance.claimPrevious()) return;
     _debugLog('skipToPrevious action');
-    return player.previous();
+    await player.previous();
   }
 
   @override
@@ -1400,15 +1405,17 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   }
 
   @override
-  Future<void> play() {
+  Future<void> play() async {
+    if (!await LeapmotorWheelKeys.instance.claimPlayPause()) return;
     _debugLog('play action');
-    return player.play();
+    await player.play();
   }
 
   @override
-  Future<void> pause() {
+  Future<void> pause() async {
+    if (!await LeapmotorWheelKeys.instance.claimPlayPause()) return;
     _debugLog('pause action');
-    return player.pause();
+    await player.pause();
   }
 
   @override

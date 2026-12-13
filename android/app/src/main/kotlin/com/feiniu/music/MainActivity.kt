@@ -44,6 +44,7 @@ class MainActivity : AudioServiceActivity() {
     private val islandLyricChannelName = "com.feiniu.music/island_lyric"
     private val islandShizukuChannelName = "com.feiniu.music/island_lyric_shizuku"
     private val castVolumeChannelName = "com.feiniu.music/cast_volume"
+    private val wheelKeysChannelName = "com.feiniu.music/wheel_keys"
     private val notificationId = 10010
     private val notificationChannelId = "meizu_lyric_channel"
     private var flagShowTicker: Int? = null
@@ -371,6 +372,35 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 零跑（2024 款起）方向盘媒体键：车机发一条广播，载荷是一个 int。
+        // 同一次按键还会以普通 Android 媒体键再来一遍，两条通道共用原生侧的
+        // 350 ms 去重窗口，Dart 侧收到媒体键前先来这里问一次。
+        val wheelKeysChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            wheelKeysChannelName
+        )
+        wheelKeysChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    LeapmotorWheelKeys.setEnabled(
+                        applicationContext,
+                        wheelKeysChannel,
+                        enabled
+                    )
+                    result.success(null)
+                }
+                "claimAndroidKey" -> {
+                    val button = call.argument<Number>("button")?.toInt() ?: -1
+                    result.success(
+                        if (button < 0) true
+                        else LeapmotorWheelKeys.claimAndroidKey(button)
+                    )
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun releaseCastWakeLock() {
@@ -383,6 +413,9 @@ class MainActivity : AudioServiceActivity() {
         castVolumeActive = false
         castVolumeChannel?.setMethodCallHandler(null)
         castVolumeChannel = null
+        // 只断开通道引用，不注销方控接收器：Activity 销毁后音乐继续后台播放，
+        // 方向盘仍然要能切歌。引擎重建时会在 configureFlutterEngine 里换上新通道。
+        LeapmotorWheelKeys.updateChannel(null)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

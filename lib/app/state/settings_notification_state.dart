@@ -10,6 +10,7 @@ class MediaNotificationSettings {
   static const String _prefsCarBluetoothLyrics =
       'notification_car_bluetooth_lyrics';
   static const String _prefsCarHomeLyrics = 'notification_carhome_lyrics';
+  static const String _prefsLeapmotorWheel = 'notification_leapmotor_wheel';
 
   static final ValueNotifier<bool> showLyrics = ValueNotifier(true);
   static final ValueNotifier<bool> showCloseAction = ValueNotifier(true);
@@ -28,6 +29,17 @@ class MediaNotificationSettings {
   /// displaySubtitle，每句都是一次元数据变更，桌面当成换歌，于是整页跳。
   static final ValueNotifier<bool> carHomeLyrics = ValueNotifier(false);
 
+  /// 「零跑方向盘控制」：接收车机的方向盘媒体键广播
+  /// `com.leapmotor.steerwheelcontrol.media`（`action` 1/4/7 = 上一首 / 下一首 /
+  /// 播放暂停）。
+  ///
+  /// 只对零跑 2024 款起（C10/C11 等）有效：那一代车机不再把方控转成标准媒体键
+  /// 送给前台 App，只发这条自家广播；2021–2023 是另一套协议，本项对它无效。
+  ///
+  /// 这些车机还会把同一次按键再发一条普通媒体键，两条通道在原生侧共用 350 ms
+  /// 判重窗口，不会切两首。默认关闭，避免在非零跑设备上常驻广播接收器。
+  static final ValueNotifier<bool> leapmotorWheel = ValueNotifier(false);
+
   static Future<void>? _loading;
 
   static Future<void> ensureLoaded() => _loading ??= _doLoad();
@@ -41,6 +53,7 @@ class MediaNotificationSettings {
     carBluetoothLyrics.value =
         prefs.getBool(_prefsCarBluetoothLyrics) ?? false;
     carHomeLyrics.value = prefs.getBool(_prefsCarHomeLyrics) ?? false;
+    leapmotorWheel.value = prefs.getBool(_prefsLeapmotorWheel) ?? false;
   }
 
   static Future<void> setShowLyrics(bool enabled) async {
@@ -77,5 +90,11 @@ class MediaNotificationSettings {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefsCarHomeLyrics, enabled);
     carHomeLyrics.value = enabled;
+  }
+
+  static Future<void> setLeapmotorWheel(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefsLeapmotorWheel, enabled);
+    leapmotorWheel.value = enabled;
   }
 }
