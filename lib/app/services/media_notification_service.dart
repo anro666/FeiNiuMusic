@@ -15,6 +15,7 @@ import '../services/feiniu/track_service.dart';
 import '../state/song_state.dart';
 import '../state/settings_state.dart';
 import 'android_platform_service.dart';
+import 'car_home_lyrics_service.dart';
 import 'cover_local_cache.dart';
 import 'lyric_mirror_service.dart';
 import 'media_notification_metadata.dart';
@@ -269,6 +270,11 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     MediaNotificationSettings.freezeSessionMetadata.addListener(
       _onFreezeMetadataChanged,
     );
+    // 「副屏歌词·跑跑协议」开关同样需要立刻重发一次元数据（带 / 不带歌词两种
+    // 形态），并在开启时补推一次整首 LRC 的私有协议注入。
+    MediaNotificationSettings.carHomeLyrics.addListener(
+      _onCarHomeLyricsChanged,
+    );
     _currentLyricLine = LyricsService.instance.currentLineText.value;
     _pendingLyricLine = _currentLyricLine;
     _loadPlatformCapabilities();
@@ -427,32 +433,37 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     SongEntity song, {
     bool current = false,
     Uri? artUri,
-  }) => buildMediaNotificationMetadata(
-    song,
-    current: current,
-    isAndroid: io.Platform.isAndroid,
-    // 「副屏歌词防跳」开启时，元数据里一个歌词字段都不带：把 showLyrics 与
-    // carLyrics 一并按关闭处理，title 恒为歌名、artist 恒为歌手，于是播放
-    // 期间同一次歌词换行产生的 itemKey 完全相同，[_syncMediaItem] 会直接
-    // 去重丢弃，不再往车机发任何「元数据变了」的信号。歌词改由
-    // LyricMirrorService 的独立通知下发。
-    isPlaying: player.snapshot.value.isPlaying,
-    showLyrics:
-        MediaNotificationSettings.showLyrics.value &&
-        !MediaNotificationSettings.freezeSessionMetadata.value,
-    lyricOnTop: MediaNotificationSettings.lyricOnTop.value,
-    carLyricsEnabled:
-        MediaNotificationSettings.carBluetoothLyrics.value &&
-        !MediaNotificationSettings.freezeSessionMetadata.value,
-    lyricLine: _currentLyricLine,
-    // 用已发布的歌词行（而不是直接读 LyricsService），和标题保持一致：
-    // 否则播放进度快照触发的发布会把尚未合并的新歌词提前发出去。
-    carLyricLine: _currentLyricLine,
-    artUri: artUri,
-    // 没有 artUri 时不带认证头：否则 audio_service 会按「需要鉴权的封面」
-    // 走网络加载分支，多一次无效请求。
-    artHeaders: artUri == null ? null : FeiNiuApiClient.imageAuthHeaders(),
-  );
+  }) {
+    // 两种「不把歌词写进会话元数据」的模式，效果都是播放期间 metadata 零变化，
+    // 车机桌面不会每换一句歌词就重放一次入场动画：
+    // - freezeSessionMetadata：彻底冻结，歌词改由独立通知下发（副屏读元数据
+    //   时就没词了）；
+    // - carHomeLyrics：歌词改由「切歌时注入整首 LRC」的跑跑私有协议提供，
+    //   跑跑桌面自己按进度滚词。
+    final muteSessionLyrics =
+        MediaNotificationSettings.freezeSessionMetadata.value ||
+        MediaNotificationSettings.carHomeLyrics.value;
+    return buildMediaNotificationMetadata(
+      song,
+      current: current,
+      isAndroid: io.Platform.isAndroid,
+      isPlaying: player.snapshot.value.isPlaying,
+      showLyrics:
+          MediaNotificationSettings.showLyrics.value && !muteSessionLyrics,
+      lyricOnTop: MediaNotificationSettings.lyricOnTop.value,
+      carLyricsEnabled:
+          MediaNotificationSettings.carBluetoothLyrics.value &&
+          !muteSessionLyrics,
+      lyricLine: _currentLyricLine,
+      // 用已发布的歌词行（而不是直接读 LyricsService），和标题保持一致：
+      // 否则播放进度快照触发的发布会把尚未合并的新歌词提前发出去。
+      carLyricLine: _currentLyricLine,
+      artUri: artUri,
+      // 没有 artUri 时不带认证头：否则 audio_service 会按「需要鉴权的封面」
+      // 走网络加载分支，多一次无效请求。
+      artHeaders: artUri == null ? null : FeiNiuApiClient.imageAuthHeaders(),
+    );
+  }
 
   List<MediaItem> _rootBrowseItems() {
     return <MediaItem>[
@@ -1219,6 +1230,9 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _dbgItem++;
     _startDebugCounter();
     mediaItem.add(item);
+    // 每次真正发布元数据都会重建 MediaMetadata，原生侧注入的跑跑私有歌词
+    // extra 随之丢失，这里补一次（仅在开关打开时生效）。
+    CarHomeLyricsService.instance.reapply();
   }
 
   void _syncPlaybackState(PlaybackSnapshot snap) {
@@ -1357,6 +1371,15 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       LyricMirrorService.instance.hide();
     }
     _syncMediaItem();
+  }
+
+  /// 「副屏歌词·跑跑协议」开关变化：重发一次元数据（让 artist / subtitle 立刻
+  /// 收起或恢复歌词），并在开启时补推一次整首 LRC —— 否则要等到下次切歌才会
+  /// 注入，用户会以为没生效。
+  void _onCarHomeLyricsChanged() {
+    _lastMediaItemKey = null;
+    _syncMediaItem();
+    CarHomeLyricsService.instance.invalidate();
   }
 
   void _onNotificationSettingsChanged() {

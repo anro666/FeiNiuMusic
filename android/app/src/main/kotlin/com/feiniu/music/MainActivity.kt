@@ -354,6 +354,16 @@ class MainActivity : AudioServiceActivity() {
                     result.success(null)
                 }
                 "isOpen" -> result.success(LyricWindowActivity.isOpen)
+                "setCarHomeLyric" -> {
+                    // 跑跑桌面私有歌词协议：把整首 LRC 注入会话元数据 extras。
+                    // Dart 侧的 extras 过不来（audio_service 只转基本类型），
+                    // 所以在这里直接改 MediaSession 的 metadata。
+                    val songId = call.argument<String>("songId") ?: ""
+                    val lrc = call.argument<String>("lrc") ?: ""
+                    CarHomeLyricsBridge.attachWithRetry(songId, lrc) { r ->
+                        result.success(r.name)
+                    }
+                }
                 "open" -> {
                     // 设置页「预览」按钮：直接拉起副屏歌词窗口，方便先在手机上
                     // 确认字号 / 布局，再决定是否在车机副屏里使用。

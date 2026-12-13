@@ -17,6 +17,7 @@ import 'app/services/backup/backup_service.dart';
 import 'app/services/debug_log_service.dart';
 import 'app/services/desktop_tray_service.dart';
 import 'app/services/fn_auto_reconnect_service.dart';
+import 'app/services/car_home_lyrics_service.dart';
 import 'app/services/island_lyric_service.dart';
 import 'app/services/lyric_window_bridge.dart';
 import 'app/services/macos_status_bar_service.dart';
@@ -195,6 +196,10 @@ Future<void> main(List<String> args) async {
     // 歌词行推进进程内单例，原生窗口即时渲染。不经过媒体会话，所以车机
     // 桌面不会因歌词换行而重放入场动画。
     LyricWindowBridge.instance.start();
+    // 跑跑桌面副屏歌词：切歌时把整首 LRC 注入会话元数据的私有 extras
+    // （com.carhome.media.KUGOU_LYRICS），播放期间元数据零变化，桌面自己
+    // 按进度滚词 —— 这是酷狗副屏不跳的原因。仅在开关打开时真正推送。
+    CarHomeLyricsService.instance.start();
   }
   // 数据源匹配设置 + 服务端增强（FnMusicEnhance）设置：启动时加载。
   await MatchSettings.ensureLoaded();

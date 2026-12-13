@@ -4,7 +4,6 @@ import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
 import '../../app/services/media_notification_service.dart';
 import '../../app/services/island_lyric_service.dart';
-import '../../app/services/lyric_window_bridge.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/state/settings_island_lyric.dart';
 import '../../app/state/settings_state.dart';
@@ -216,27 +215,30 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                 children: [
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '车机副屏把「副屏歌词」当作独立窗口显示时，歌词由飞牛自己'
-                          '渲染，不经过系统媒体会话，所以不会每换一句就整页跳一次。'
-                          '装好后在车机副屏/桌面的应用列表里选择「副屏歌词」即可。',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: () => LyricWindowBridge.instance.open(),
-                          icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                          label: const Text('打开副屏歌词窗口（预览）'),
-                        ),
-                      ],
+                    child: Text(
+                      '跑跑桌面（零跑）副屏的歌词来自媒体会话元数据：逐行写歌词会让'
+                      '桌面每句重放一次入场动画。下面的「跑跑协议」会把整首歌词在'
+                      '切歌时一次性交给桌面，由桌面自己滚动，因此既不跳、也有词。',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
+                  ),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: MediaNotificationSettings.carHomeLyrics,
+                    builder: (context, enabled, _) {
+                      return AppSettingSwitchTile(
+                        title: '副屏歌词·跑跑协议（推荐）',
+                        subtitle: '切歌时把整首 LRC 写进跑跑桌面的私有歌词字段，'
+                            '播放中不再改动会话元数据，副屏歌词由桌面自己滚动，'
+                            '既不跳也不会消失。若打开后副屏反而没词，说明你的'
+                            '桌面版本不认这个协议，关掉即可恢复',
+                        value: enabled,
+                        onChanged: (value) {
+                          MediaNotificationSettings.setCarHomeLyrics(value);
+                        },
+                      );
+                    },
                   ),
                   ValueListenableBuilder<bool>(
                     valueListenable:
@@ -244,9 +246,9 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                     builder: (context, freeze, _) {
                       return AppSettingSwitchTile(
                         title: '副屏歌词防跳（冻结会话元数据）',
-                        subtitle: '仅在「直接用跑跑桌面自带的副屏歌词区」时才需要：'
-                            '冻结后车机不会每句重放入场动画，但副屏也收不到歌词。'
-                            '改用上面的「副屏歌词」独立窗口后请关掉它',
+                        subtitle: '彻底冻结会话：不跳，但跑跑桌面也拿不到歌词'
+                            '（副屏会卡住或消失）。只在上面「跑跑协议」无效时'
+                            '用来止跳',
                         value: freeze,
                         onChanged: (value) {
                           MediaNotificationSettings.setFreezeSessionMetadata(

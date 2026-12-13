@@ -11,6 +11,7 @@ class MediaNotificationSettings {
       'notification_car_bluetooth_lyrics';
   static const String _prefsFreezeSessionMetadata =
       'notification_freeze_session_metadata';
+  static const String _prefsCarHomeLyrics = 'notification_carhome_lyrics';
 
   static final ValueNotifier<bool> showLyrics = ValueNotifier(true);
   static final ValueNotifier<bool> showCloseAction = ValueNotifier(true);
@@ -27,6 +28,17 @@ class MediaNotificationSettings {
   static final ValueNotifier<bool> freezeSessionMetadata =
       ValueNotifier(false);
 
+  /// 「副屏歌词·跑跑协议」：开启后不再把歌词逐行写进会话元数据，而是在切歌时
+  /// 把**整首 LRC** 通过跑跑桌面（零跑 carhome）的私有协议写进
+  /// `MediaMetadata.extras["com.carhome.media.KUGOU_LYRICS"]`。
+  ///
+  /// 逆向酷狗 car 定制包后确认：跑跑桌面读这个 Bundle（track_id / format /
+  /// content），酷狗正因为整首歌词只在切歌时写一次，播放期间元数据零变化，
+  /// 桌面自己按进度滚词，所以不会每句重放入场动画。
+  ///
+  /// 与 [freezeSessionMetadata] 互斥：开启本项时冻结不再生效。
+  static final ValueNotifier<bool> carHomeLyrics = ValueNotifier(false);
+
   static Future<void>? _loading;
 
   static Future<void> ensureLoaded() => _loading ??= _doLoad();
@@ -41,6 +53,7 @@ class MediaNotificationSettings {
         prefs.getBool(_prefsCarBluetoothLyrics) ?? false;
     freezeSessionMetadata.value =
         prefs.getBool(_prefsFreezeSessionMetadata) ?? false;
+    carHomeLyrics.value = prefs.getBool(_prefsCarHomeLyrics) ?? false;
   }
 
   static Future<void> setShowLyrics(bool enabled) async {
@@ -77,5 +90,11 @@ class MediaNotificationSettings {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefsFreezeSessionMetadata, enabled);
     freezeSessionMetadata.value = enabled;
+  }
+
+  static Future<void> setCarHomeLyrics(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefsCarHomeLyrics, enabled);
+    carHomeLyrics.value = enabled;
   }
 }
