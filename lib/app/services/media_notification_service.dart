@@ -17,20 +17,8 @@ import '../state/settings_state.dart';
 import 'android_platform_service.dart';
 import 'car_home_lyrics_service.dart';
 import 'cover_local_cache.dart';
-import 'lyric_mirror_service.dart';
 import 'media_notification_metadata.dart';
 import 'player_service.dart';
-
-/// 诊断计数器的对外出口。
-///
-/// 计数器本体在内部的 audio handler 里（[MediaNotificationService] 只是个
-/// 静态外壳，真正干活的是文件后半段的 `_FeiNiuAudioHandler`），所以这里用
-/// 顶层变量暴露给设置页，不挂在任何一个类上，避免再次出现「成员挂在内部
-/// 类上、外部按公有类名引用」的错位。
-///
-/// 每 5 秒刷新一次，格式形如「元数据 18.0 次/分 · 播放状态 6.0 次/分 …」。
-final ValueNotifier<String> mediaNotificationDebugSummary =
-    ValueNotifier<String>('还没有数据，播放一首歌后会显示');
 
 class MediaNotificationService {
   static AudioHandler? _audioHandler;
@@ -170,33 +158,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   Timer? _playbackHeartbeatTimer;
   static const Duration _playbackHeartbeatInterval = Duration(seconds: 10);
 
-  // ---------------------------------------------------------------------
-  // 诊断计数：用来在没有电脑、抓不了 logcat 的情况下，直接在设置页看到
-  // 「每秒往车机发了几次会话事件」。只做计数，不改变任何发布行为。
-  // 对外暴露的是文件顶部的 [mediaNotificationDebugSummary]。
-  // ---------------------------------------------------------------------
-  int _dbgItem = 0;
-  int _dbgState = 0;
-  int _dbgLyric = 0;
-  Timer? _debugTimer;
-  static const Duration _debugTickInterval = Duration(seconds: 5);
-
-  void _startDebugCounter() {
-    if (_debugTimer != null) return;
-    _debugTimer = Timer.periodic(_debugTickInterval, (_) {
-      final span = _debugTickInterval.inMilliseconds / 1000.0;
-      String perMin(int n) => (n * 60.0 / span).toStringAsFixed(1);
-      mediaNotificationDebugSummary.value =
-          '元数据 ${perMin(_dbgItem)} 次/分'
-          ' · 播放状态 ${perMin(_dbgState)} 次/分'
-          ' · 歌词行 ${perMin(_dbgLyric)} 次/分'
-          '（采样 ${span.toStringAsFixed(0)} 秒）';
-      _dbgItem = 0;
-      _dbgState = 0;
-      _dbgLyric = 0;
-    });
-  }
-
   /// 上一次发布播放状态时的进度与时刻，用于识别「用户拖动进度条」这种
   /// 外推算不出来的跳变。
   Duration _lastPublishedPosition = Duration.zero;
@@ -267,11 +228,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     MediaNotificationSettings.carBluetoothLyrics.addListener(
       _onNotificationSettingsChanged,
     );
-    MediaNotificationSettings.freezeSessionMetadata.addListener(
-      _onFreezeMetadataChanged,
-    );
     // 「副屏歌词·跑跑协议」开关同样需要立刻重发一次元数据（带 / 不带歌词两种
-    // 形态），并在开启时补推一次整首 LRC 的私有协议注入。
+    // 形态），并在开启时补一份整首 LRC。
     MediaNotificationSettings.carHomeLyrics.addListener(
       _onCarHomeLyricsChanged,
     );
@@ -436,15 +394,10 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     bool current = false,
     Uri? artUri,
   }) {
-    // 两种「不把歌词写进会话元数据」的模式，效果都是播放期间 metadata 零变化，
-    // 车机桌面不会每换一句歌词就重放一次入场动画：
-    // - freezeSessionMetadata：彻底冻结，歌词改由独立通知下发（副屏读元数据
-    //   时就没词了）；
-    // - carHomeLyrics：歌词改由「切歌时注入整首 LRC」的跑跑私有协议提供，
-    //   跑跑桌面自己按进度滚词。
-    final muteSessionLyrics =
-        MediaNotificationSettings.freezeSessionMetadata.value ||
-        MediaNotificationSettings.carHomeLyrics.value;
+    // 「副屏歌词·跑跑协议」开启时不把歌词写进会话元数据：播放期间 metadata
+    // 零变化，车机桌面不会每换一句歌词就重放一次入场动画。整首 LRC 走
+    // extras 一次性下发（见 [CarHomeLyricsService]），由桌面自己滚动。
+    final muteSessionLyrics = MediaNotificationSettings.carHomeLyrics.value;
     return buildMediaNotificationMetadata(
       song,
       current: current,
@@ -1028,11 +981,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       _lyricPublishTimer?.cancel();
       _lyricPublishTimer = null;
       _debugLog('song changed to ${snap.song?.title ?? 'none'}');
-      // 冻结模式下独立通知要跟着换歌（歌名 / 歌手变了），暂停 / 恢复也要把
-      // 状态同步过去。update() 内部有去重键，高频快照不会造成重复发通知。
-      if (MediaNotificationSettings.freezeSessionMetadata.value) {
-        _pushMirrorLyric();
-      }
     }
 
     if (songChanged) {
@@ -1237,8 +1185,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
           ].join('|');
     if (itemKey == _lastMediaItemKey) return;
     _lastMediaItemKey = itemKey;
-    _dbgItem++;
-    _startDebugCounter();
     mediaItem.add(item);
   }
 
@@ -1272,8 +1218,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     }
     _lastPlaybackStateKey = stateKey;
     _markStatePublished(snap);
-    _dbgState++;
-    _startDebugCounter();
     playbackState.add(next);
     _refreshPlaybackHeartbeat(snap.isPlaying);
   }
@@ -1342,41 +1286,6 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _lyricPublishTimer = null;
     if (_pendingLyricLine == _currentLyricLine) return;
     _currentLyricLine = _pendingLyricLine;
-    _dbgLyric++;
-    _startDebugCounter();
-    // 元数据冻结时，歌词只走独立通知；[_syncMediaItem] 会因为 itemKey 不变
-    // 直接返回，不会给车机发任何会话事件。
-    if (MediaNotificationSettings.freezeSessionMetadata.value) {
-      _pushMirrorLyric();
-    }
-    _syncMediaItem();
-  }
-
-  /// 把当前歌名 / 歌手 / 歌词行推给「副屏歌词」独立通知。
-  void _pushMirrorLyric() {
-    final snap = player.snapshot.value;
-    final song = snap.song;
-    if (song == null) {
-      LyricMirrorService.instance.hide();
-      return;
-    }
-    LyricMirrorService.instance.update(
-      title: song.title,
-      artist: song.artistDisplayName,
-      line: _currentLyricLine ?? '',
-      isPlaying: snap.isPlaying,
-    );
-  }
-
-  /// 「副屏歌词防跳」开关变化：清掉指纹让元数据重新发布一次（带 / 不带歌词
-  /// 两种形态都要立刻生效），并同步一次独立通知。
-  void _onFreezeMetadataChanged() {
-    _lastMediaItemKey = null;
-    if (MediaNotificationSettings.freezeSessionMetadata.value) {
-      _pushMirrorLyric();
-    } else {
-      LyricMirrorService.instance.hide();
-    }
     _syncMediaItem();
   }
 

@@ -217,11 +217,8 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                     child: Text(
-                      '跑跑桌面（零跑）副屏的歌词来自媒体会话元数据的 extras：'
-                      '逐行写歌词会让桌面每句重放一次入场动画。下面的「跑跑协议」'
-                      '按酷狗车机版的写法，把整首 LRC 一次性放进 '
-                      'android.media.metadata.LYRIC，播放中元数据不再变化，'
-                      '由桌面自己滚动，因此既不跳、也有词。',
+                      '适配跑跑桌面（零跑）：把整首歌词按跑跑协议一次性下发，'
+                      '桌面自己按时间轴滚动。副屏歌词不会每句重跳，也不会消失。',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -233,11 +230,11 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                       return Column(
                         children: [
                           AppSettingSwitchTile(
-                            title: '副屏歌词·跑跑协议（推荐）',
-                            subtitle: '把整首 LRC 写进会话元数据的 LYRIC 字段，'
-                                '播放期间不再改动元数据：副屏不跳、歌词也不消失。'
-                                '若打开后副屏反而没词，说明你的桌面版本不读这个'
-                                '字段，关掉即可恢复原样',
+                            title: '按跑跑协议整首下发',
+                            subtitle: '歌词不再逐行写进歌名 / 歌手字段，而是把整首 '
+                                'LRC 写进会话元数据的 android.media.metadata.LYRIC，'
+                                '由跑跑桌面自己滚动。播放期间元数据零变化，副屏'
+                                '不会每句重放一次入场动画',
                             value: enabled,
                             onChanged: (value) {
                               MediaNotificationSettings.setCarHomeLyrics(value);
@@ -248,11 +245,7 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                               valueListenable:
                                   CarHomeLyricsService.instance.lrc,
                               builder: (context, lrc, _) {
-                                final text = lrc ?? '';
-                                final ready = text.isNotEmpty;
-                                final lines = ready
-                                    ? '\n'.allMatches(text).length + 1
-                                    : 0;
+                                final ready = (lrc ?? '').isNotEmpty;
                                 return Padding(
                                   padding: const EdgeInsets.fromLTRB(
                                     16,
@@ -261,11 +254,7 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                                     10,
                                   ),
                                   child: Text(
-                                    ready
-                                        ? '整首歌词：已就绪，$lines 行，'
-                                              '${text.length} 字符'
-                                        : '整首歌词：尚未就绪（歌词加载完成后'
-                                              '会自动重发一次元数据）',
+                                    ready ? '整首歌词已下发' : '正在等待歌词加载…',
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodySmall
@@ -281,58 +270,6 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                         ],
                       );
                     },
-                  ),
-                  ValueListenableBuilder<bool>(
-                    valueListenable:
-                        MediaNotificationSettings.freezeSessionMetadata,
-                    builder: (context, freeze, _) {
-                      return AppSettingSwitchTile(
-                        title: '副屏歌词防跳（冻结会话元数据）',
-                        subtitle: '彻底冻结会话：不跳，但跑跑桌面也拿不到歌词'
-                            '（副屏会卡住或消失）。只在上面「跑跑协议」无效时'
-                            '用来止跳',
-                        value: freeze,
-                        onChanged: (value) {
-                          MediaNotificationSettings.setFreezeSessionMetadata(
-                            value,
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ],
-              ),
-              AppSettingSection(
-                title: '诊断',
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                    child: ValueListenableBuilder<String>(
-                      valueListenable: mediaNotificationDebugSummary,
-                      builder: (context, summary, _) {
-                        final theme = Theme.of(context);
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              summary,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '副屏/车机歌词反复闪烁时看这里：三项都在每秒 0.2 次'
-                              '以内仍闪，说明是车机桌面自身的动画；某一项明显偏高'
-                              '就是它在推着车机重画。',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
                   ),
                 ],
               ),

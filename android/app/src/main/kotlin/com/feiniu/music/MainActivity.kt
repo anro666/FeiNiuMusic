@@ -44,7 +44,6 @@ class MainActivity : AudioServiceActivity() {
     private val islandLyricChannelName = "com.feiniu.music/island_lyric"
     private val islandShizukuChannelName = "com.feiniu.music/island_lyric_shizuku"
     private val castVolumeChannelName = "com.feiniu.music/cast_volume"
-    private val lyricWindowChannelName = "com.feiniu.music/lyric_window"
     private val notificationId = 10010
     private val notificationChannelId = "meizu_lyric_channel"
     private var flagShowTicker: Int? = null
@@ -332,49 +331,6 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
-        // 副屏歌词窗口数据通道：Flutter 侧把当前歌词行推进进程内单例
-        // [LyricBridge]，LyricWindowActivity 注册监听后即时刷新。整条链路
-        // 不经过系统媒体会话，因此不会触发车机桌面「每句歌词重放入场动画」。
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            lyricWindowChannelName
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "update" -> {
-                    LyricBridge.update(
-                        LyricBridge.State(
-                            title = call.argument<String>("title") ?: "",
-                            artist = call.argument<String>("artist") ?: "",
-                            line = call.argument<String>("line") ?: "",
-                            prev = call.argument<String>("prev") ?: "",
-                            next = call.argument<String>("next") ?: "",
-                            isPlaying = call.argument<Boolean>("isPlaying") ?: false
-                        )
-                    )
-                    result.success(null)
-                }
-                "isOpen" -> result.success(LyricWindowActivity.isOpen)
-                "setCarHomeLyric" -> {
-                    // 跑跑桌面私有歌词协议：把整首 LRC 注入会话元数据 extras。
-                    // Dart 侧的 extras 过不来（audio_service 只转基本类型），
-                    // 所以在这里直接改 MediaSession 的 metadata。
-                    val songId = call.argument<String>("songId") ?: ""
-                    val lrc = call.argument<String>("lrc") ?: ""
-                    CarHomeLyricsBridge.attachWithRetry(songId, lrc) { r ->
-                        result.success(r.name)
-                    }
-                }
-                "open" -> {
-                    // 设置页「预览」按钮：直接拉起副屏歌词窗口，方便先在手机上
-                    // 确认字号 / 布局，再决定是否在车机副屏里使用。
-                    startActivity(
-                        Intent(this@MainActivity, LyricWindowActivity::class.java)
-                    )
-                    result.success(null)
-                }
-                else -> result.notImplemented()
-            }
-        }
 
         // DLNA 投屏音量键透传通道：Flutter 侧设置「投屏激活」标志，原生层在
         // onKeyDown 拦截物理音量键并回调 volumeDelta（+1 / -1），由 Flutter 遥控

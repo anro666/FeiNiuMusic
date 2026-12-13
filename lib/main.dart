@@ -19,7 +19,6 @@ import 'app/services/desktop_tray_service.dart';
 import 'app/services/fn_auto_reconnect_service.dart';
 import 'app/services/car_home_lyrics_service.dart';
 import 'app/services/island_lyric_service.dart';
-import 'app/services/lyric_window_bridge.dart';
 import 'app/services/macos_status_bar_service.dart';
 import 'app/services/macos_app_exit_service.dart';
 import 'app/services/player_service.dart';
@@ -192,13 +191,9 @@ Future<void> main(List<String> args) async {
   await IslandLyricSettings.ensureLoaded();
   if (Platform.isAndroid) {
     IslandLyricService.start();
-    // 副屏歌词窗口桥：车机副屏把「副屏歌词」作为独立窗口拉起时，由本桥把
-    // 歌词行推进进程内单例，原生窗口即时渲染。不经过媒体会话，所以车机
-    // 桌面不会因歌词换行而重放入场动画。
-    LyricWindowBridge.instance.start();
-    // 跑跑桌面副屏歌词：切歌时把整首 LRC 注入会话元数据的私有 extras
-    // （com.carhome.media.KUGOU_LYRICS），播放期间元数据零变化，桌面自己
-    // 按进度滚词 —— 这是酷狗副屏不跳的原因。仅在开关打开时真正推送。
+    // 跑跑桌面副屏歌词：把整首 LRC 一次性写进会话元数据的
+    // extras["android.media.metadata.LYRIC"]，播放期间元数据零变化，桌面
+    // 自己按时间轴滚词 —— 这是酷狗副屏不跳的原因。仅在开关打开时推送。
     CarHomeLyricsService.instance.start();
   }
   // 数据源匹配设置 + 服务端增强（FnMusicEnhance）设置：启动时加载。
