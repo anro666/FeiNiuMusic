@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
+import '../../app/services/car_home_lyrics_service.dart';
 import '../../app/services/media_notification_service.dart';
 import '../../app/services/island_lyric_service.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
@@ -216,9 +217,11 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                     child: Text(
-                      '跑跑桌面（零跑）副屏的歌词来自媒体会话元数据：逐行写歌词会让'
-                      '桌面每句重放一次入场动画。下面的「跑跑协议」会把整首歌词在'
-                      '切歌时一次性交给桌面，由桌面自己滚动，因此既不跳、也有词。',
+                      '跑跑桌面（零跑）副屏的歌词来自媒体会话元数据的 extras：'
+                      '逐行写歌词会让桌面每句重放一次入场动画。下面的「跑跑协议」'
+                      '按酷狗车机版的写法，把整首 LRC 一次性放进 '
+                      'android.media.metadata.LYRIC，播放中元数据不再变化，'
+                      '由桌面自己滚动，因此既不跳、也有词。',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -227,16 +230,55 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                   ValueListenableBuilder<bool>(
                     valueListenable: MediaNotificationSettings.carHomeLyrics,
                     builder: (context, enabled, _) {
-                      return AppSettingSwitchTile(
-                        title: '副屏歌词·跑跑协议（推荐）',
-                        subtitle: '切歌时把整首 LRC 写进跑跑桌面的私有歌词字段，'
-                            '播放中不再改动会话元数据，副屏歌词由桌面自己滚动，'
-                            '既不跳也不会消失。若打开后副屏反而没词，说明你的'
-                            '桌面版本不认这个协议，关掉即可恢复',
-                        value: enabled,
-                        onChanged: (value) {
-                          MediaNotificationSettings.setCarHomeLyrics(value);
-                        },
+                      return Column(
+                        children: [
+                          AppSettingSwitchTile(
+                            title: '副屏歌词·跑跑协议（推荐）',
+                            subtitle: '把整首 LRC 写进会话元数据的 LYRIC 字段，'
+                                '播放期间不再改动元数据：副屏不跳、歌词也不消失。'
+                                '若打开后副屏反而没词，说明你的桌面版本不读这个'
+                                '字段，关掉即可恢复原样',
+                            value: enabled,
+                            onChanged: (value) {
+                              MediaNotificationSettings.setCarHomeLyrics(value);
+                            },
+                          ),
+                          if (enabled)
+                            ValueListenableBuilder<String?>(
+                              valueListenable:
+                                  CarHomeLyricsService.instance.lrc,
+                              builder: (context, lrc, _) {
+                                final text = lrc ?? '';
+                                final ready = text.isNotEmpty;
+                                final lines = ready
+                                    ? '\n'.allMatches(text).length + 1
+                                    : 0;
+                                return Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    10,
+                                  ),
+                                  child: Text(
+                                    ready
+                                        ? '整首歌词：已就绪，$lines 行，'
+                                              '${text.length} 字符'
+                                        : '整首歌词：尚未就绪（歌词加载完成后'
+                                              '会自动重发一次元数据）',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
                       );
                     },
                   ),

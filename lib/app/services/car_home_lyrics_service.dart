@@ -1,35 +1,41 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_lyric/core/lyric_model.dart' as fl;
 
 import '../state/settings_notification_state.dart';
 import 'lyrics/lyrics_service.dart';
 import 'player_service.dart';
 
-/// 跑跑桌面（零跑 carhome）副屏歌词的私有协议推送。
+/// 跑跑桌面（零跑 carhome）副屏歌词：整首 LRC 一次性写进会话元数据 extras。
 ///
-/// 逆向酷狗 car 定制包与 BlackBox 容器运行时后确认，副屏歌词来自
-/// `MediaMetadata.extras["com.carhome.media.KUGOU_LYRICS"]`，里面是一个
-/// Bundle：`track_id` / `format` / `content`（整首 LRC）。酷狗只在**切歌时**
-/// 写一次，播放期间元数据零变化，跑跑桌面自己按进度滚词，所以不会每换一句
-/// 就整页跳一次；飞牛此前把歌词逐行写进 artist / displaySubtitle，每句都
-/// 触发一次元数据变更，桌面当成换歌重放入场动画。
+/// 逆向酷狗车机定制包（`com.kugoumusic.car.player.PlayerHub.updateSessionLyrics`）
+/// 后确认，跑跑系车机读的是 **MediaMetadata.extras 里的普通字符串**：
 ///
-/// audio_service 的 Dart → 原生 extras 只支持基本类型（嵌套 Map 会被丢弃），
-/// 因此这里只负责把整首 LRC 算好交给原生，由 `CarHomeLyricsBridge.kt` 反射
-/// 拿 MediaSession 直接注入。
+/// ```
+/// extras["android.media.metadata.LYRIC"]     = 整首 LRC（[mm:ss.SSS]歌词）
+/// extras["com.paopao.music.KRC_LYRIC"]      = 整首 KRC（逐字，可选）
+/// ```
+///
+/// 酷狗只在**歌词加载完成时**写一次，之后整首歌播放期间元数据零变化，桌面自己
+/// 按时间轴滚词；飞牛此前把歌词逐行写进 title / artist / displaySubtitle，每换
+/// 一句就是一次元数据变更，桌面当成换歌重放入场动画，于是整页跳一次。
+///
+/// 这里只负责算出「当前歌曲的整首 LRC」，交给 [MediaNotificationService] 塞进
+/// MediaItem.extras。audio_service 的 extras 支持 String，因此不需要任何原生
+/// 反射注入。
 class CarHomeLyricsService {
   CarHomeLyricsService._();
 
   static final CarHomeLyricsService instance = CarHomeLyricsService._();
 
-  static const MethodChannel _channel = MethodChannel(
-    'com.feiniu.music/lyric_window',
-  );
+  /// 当前歌曲的整首 LRC；null 表示「没有可用的歌词」（未开开关 / 歌词未加载 /
+  /// 纯音乐）。只在切歌或歌词加载完成时变化，播放期间保持恒定。
+  final ValueNotifier<String?> lrc = ValueNotifier<String?>(null);
 
   bool _started = false;
-  String? _lastKey;
+  String? _lrcSongId;
+  String? _lastLrc;
   Timer? _debounce;
 
   /// 幂等启动（仅 Android 调用）。
@@ -42,73 +48,93 @@ class CarHomeLyricsService {
     _schedule();
   }
 
-  /// 开关切到开启时强制重推一次（开关关闭时不动会话，保持既有行为）。
+  /// 开关切换 / 设置页手动刷新：丢掉缓存重算一次。
   void invalidate() {
-    _lastKey = null;
+    _lastLrc = null;
     _schedule();
   }
 
-  /// 元数据刚被重新发布（切歌、封面由远程换成本地）后重新注入一次。
-  ///
-  /// audio_service 每次 setMetadata 都会新建 MediaMetadata 对象，原生侧注入的
-  /// 私有 extra 会随之丢失，所以每次真正发布元数据后都要补一次。只有开关
-  /// 打开时才动作，播放期间元数据不变则不会触发。
-  void reapply() {
-    if (!MediaNotificationSettings.carHomeLyrics.value) return;
-    _lastKey = null;
-    _schedule();
-  }
+  /// 前台从后台恢复等场景，重算一次（幂等，内容没变不会触发通知）。
+  void refresh() => _schedule();
 
   void _schedule() {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 120), _push);
+    _debounce = Timer(const Duration(milliseconds: 120), _refresh);
   }
 
-  Future<void> _push() async {
-    if (!MediaNotificationSettings.carHomeLyrics.value) return;
-    final song = PlayerService.instance.currentSong.value;
-    if (song == null) return;
-    final snapshot = LyricsService.instance.snapshot.value;
-    // 歌词模型必须属于当前歌曲：切歌瞬间 snapshot 里还是上一首，直接跳过，
-    // 等新歌词加载完成后 snapshot 再次变化会重新触发。
-    if (snapshot.song?.id != song.id) return;
-    final model = snapshot.model;
-    if (model == null || model.lines.isEmpty) return;
-
-    final lrc = buildLrc(model);
-    if (lrc.isEmpty) return;
-    final key = '${song.id}|${lrc.length}|${lrc.hashCode}';
-    if (key == _lastKey) return;
-    _lastKey = key;
-    try {
-      // 原生侧带重试：audio_service 的 setMetadata 是异步的，切歌瞬间会话里
-      // 可能还是上一首，等它设好再注入。
-      await _channel.invokeMethod<String>('setCarHomeLyric', {
-        'songId': song.id,
-        'lrc': lrc,
-      });
-    } on MissingPluginException {
-      // 非 Android 平台：忽略。
-    } catch (_) {
-      // 注入失败不影响播放；下次切歌会再试。
+  void _refresh() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (!MediaNotificationSettings.carHomeLyrics.value) {
+      _publish(null, null);
+      return;
     }
+    final song = PlayerService.instance.currentSong.value;
+    if (song == null) {
+      _publish(null, null);
+      return;
+    }
+    final snapshot = LyricsService.instance.snapshot.value;
+    // 切歌瞬间 snapshot 还是上一首：先清空，避免新歌短暂挂着旧歌词。
+    if (snapshot.song?.id != song.id) {
+      if (_lrcSongId != song.id) _publish(null, song.id);
+      return;
+    }
+    final model = snapshot.model;
+    if (model == null || model.lines.isEmpty) {
+      _publish(null, song.id);
+      return;
+    }
+    final text = buildLrc(model);
+    if (text.isEmpty) {
+      _publish(null, song.id);
+      return;
+    }
+    _publish(text, song.id);
   }
 
-  /// 把歌词模型还原成标准 LRC 文本。
+  void _publish(String? value, String? songId) {
+    _lrcSongId = songId;
+    if (value == _lastLrc) return;
+    _lastLrc = value;
+    lrc.value = value;
+  }
+
+  /// 把歌词模型还原成酷狗同款 LRC 文本。
   ///
-  /// 只保留行时间轴与原文（LRC 没有翻译位）；逐字歌词也退化成按行。
+  /// 完全对齐 `LyricsParser.toLrc` 的行为：过滤时间轴为负与空白行、按时间排序、
+  /// 时间格式 `[mm:ss.SSS]`、行文本内的换行压成空格、行间用 `\n` 连接。
+  /// 翻译行有内容时拼在原文后面（与酷狗的 merge 结果一致）。
   static String buildLrc(fl.LyricModel model) {
-    final buffer = StringBuffer();
+    final entries = <({int ms, String text})>[];
     for (final line in model.lines) {
-      final text = line.text.trim();
-      if (text.isEmpty) continue;
       final ms = line.start.inMilliseconds;
-      final minutes = ms ~/ 60000;
-      final seconds = (ms % 60000) / 1000.0;
+      if (ms < 0) continue;
+      var text = line.text.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+      final translation = line.translation?.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+      if (translation != null && translation.isNotEmpty && translation != text) {
+        text = text.isEmpty ? translation : '$text $translation';
+      }
+      if (text.isEmpty) continue;
+      entries.add((ms: ms, text: text));
+    }
+    if (entries.isEmpty) return '';
+    entries.sort((a, b) => a.ms.compareTo(b.ms));
+    final buffer = StringBuffer();
+    for (var i = 0; i < entries.length; i++) {
+      final e = entries[i];
+      final minutes = e.ms ~/ 60000;
+      final seconds = (e.ms % 60000) ~/ 1000;
+      final millis = e.ms % 1000;
+      if (i > 0) buffer.write('\n');
       buffer
-        ..write('[${minutes.toString().padLeft(2, '0')}:')
-        ..write('${seconds.toStringAsFixed(2).padLeft(5, '0')}]')
-        ..writeln(text);
+        ..write('[')
+        ..write(minutes.toString().padLeft(2, '0'))
+        ..write(':')
+        ..write(seconds.toString().padLeft(2, '0'))
+        ..write('.')
+        ..write(millis.toString().padLeft(3, '0'))
+        ..write(']')
+        ..write(e.text);
     }
     return buffer.toString();
   }

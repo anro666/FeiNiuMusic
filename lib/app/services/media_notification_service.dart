@@ -275,6 +275,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     MediaNotificationSettings.carHomeLyrics.addListener(
       _onCarHomeLyricsChanged,
     );
+    // 整首 LRC 每次就绪都要重发一次元数据，让桌面立刻拿到歌词。
+    CarHomeLyricsService.instance.lrc.addListener(_onCarHomeLrcChanged);
     _currentLyricLine = LyricsService.instance.currentLineText.value;
     _pendingLyricLine = _currentLyricLine;
     _loadPlatformCapabilities();
@@ -458,6 +460,11 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       // 用已发布的歌词行（而不是直接读 LyricsService），和标题保持一致：
       // 否则播放进度快照触发的发布会把尚未合并的新歌词提前发出去。
       carLyricLine: _currentLyricLine,
+      // 跑跑协议：整首 LRC 一次性放进 extras（只在当前歌曲、开关打开时带）。
+      // 内容是常量，播放期间不会变化，因此不会触发任何会话事件。
+      carHomeLrc: current && MediaNotificationSettings.carHomeLyrics.value
+          ? CarHomeLyricsService.instance.lrc.value
+          : null,
       artUri: artUri,
       // 没有 artUri 时不带认证头：否则 audio_service 会按「需要鉴权的封面」
       // 走网络加载分支，多一次无效请求。
@@ -1214,6 +1221,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     // itemKey 必须包含车载歌词行：当「通知显示歌词」关闭时，title/artist/
     // displaySubtitle 不含歌词，连续歌词行会产生相同 itemKey 被去重吞掉，
     // 导致车机收不到歌词更新。
+    // 同时必须包含跑跑协议的整首 LRC：歌词是异步加载的，元数据先发布、歌词后
+    // 到达，只带 hashCode 就能在不拼大字符串的前提下感知「歌词到了」。
     final itemKey = item == null
         ? 'none'
         : [
@@ -1224,15 +1233,13 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
             item.displaySubtitle ?? '',
             item.artUri?.toString() ?? '',
             item.extras?['android.media.metadata.LYRICS'] ?? '',
+            item.extras?['android.media.metadata.LYRIC']?.hashCode ?? 0,
           ].join('|');
     if (itemKey == _lastMediaItemKey) return;
     _lastMediaItemKey = itemKey;
     _dbgItem++;
     _startDebugCounter();
     mediaItem.add(item);
-    // 每次真正发布元数据都会重建 MediaMetadata，原生侧注入的跑跑私有歌词
-    // extra 随之丢失，这里补一次（仅在开关打开时生效）。
-    CarHomeLyricsService.instance.reapply();
   }
 
   void _syncPlaybackState(PlaybackSnapshot snap) {
@@ -1374,12 +1381,19 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   }
 
   /// 「副屏歌词·跑跑协议」开关变化：重发一次元数据（让 artist / subtitle 立刻
-  /// 收起或恢复歌词），并在开启时补推一次整首 LRC —— 否则要等到下次切歌才会
-  /// 注入，用户会以为没生效。
+  /// 收起或恢复歌词）。整首 LRC 由 [CarHomeLyricsService] 重新计算后通知本服务
+  /// 发布，因此这里只需要让缓存失效。
   void _onCarHomeLyricsChanged() {
     _lastMediaItemKey = null;
-    _syncMediaItem();
     CarHomeLyricsService.instance.invalidate();
+    _syncMediaItem();
+  }
+
+  /// 整首 LRC 就绪 / 切歌清空时重新发布一次元数据。一条歌只发生一两次，
+  /// 播放期间不会重复触发。
+  void _onCarHomeLrcChanged() {
+    _lastMediaItemKey = null;
+    _syncMediaItem();
   }
 
   void _onNotificationSettingsChanged() {
