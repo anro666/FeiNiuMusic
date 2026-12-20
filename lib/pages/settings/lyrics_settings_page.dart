@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
+import '../../app/services/car_home_lyrics_service.dart';
+import '../../app/services/media_notification_service.dart';
 import '../../app/services/island_lyric_service.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/state/settings_island_lyric.dart';
@@ -206,6 +208,68 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                     subtitle: '通过媒体会话发送歌词，供车载蓝牙播放器显示',
                     value: _carBluetoothLyrics.value,
                     onChanged: _setCarBluetoothLyrics,
+                  ),
+                ],
+              ),
+              AppSettingSection(
+                title: '副屏歌词',
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: Text(
+                      '适配跑跑桌面（零跑）：把整首歌词按跑跑协议一次性下发，'
+                      '桌面自己按时间轴滚动。副屏歌词不会每句重跳，也不会消失。',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: MediaNotificationSettings.carHomeLyrics,
+                    builder: (context, enabled, _) {
+                      return Column(
+                        children: [
+                          AppSettingSwitchTile(
+                            title: '按跑跑协议整首下发',
+                            subtitle: '歌词不再逐行写进歌名 / 歌手字段，而是把整首 '
+                                'LRC 写进会话元数据的 android.media.metadata.LYRIC，'
+                                '由跑跑桌面自己滚动。播放期间元数据零变化，副屏'
+                                '不会每句重放一次入场动画',
+                            value: enabled,
+                            onChanged: (value) {
+                              MediaNotificationSettings.setCarHomeLyrics(value);
+                            },
+                          ),
+                          if (enabled)
+                            ValueListenableBuilder<String?>(
+                              valueListenable:
+                                  CarHomeLyricsService.instance.lrc,
+                              builder: (context, lrc, _) {
+                                final ready = (lrc ?? '').isNotEmpty;
+                                return Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    10,
+                                  ),
+                                  child: Text(
+                                    ready ? '整首歌词已下发' : '正在等待歌词加载…',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),

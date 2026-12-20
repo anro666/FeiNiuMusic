@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
+import '../../app/state/settings_notification_state.dart';
 import '../../app/state/settings_state.dart';
 import '../../components/index.dart';
 
@@ -20,6 +23,8 @@ class _PlayerControlsSettingsPageState
     MiniPlayerInfoSettings.ensureLoaded();
     AppPlaybackQueueSettings.ensureLoaded();
     AppPlaybackAudioFocusSettings.ensureLoaded();
+    // 方向盘开关的状态要读出来，否则冷启动直接进本页会显示成关闭。
+    MediaNotificationSettings.ensureLoaded();
   }
 
   _BottomActionConfig _actionConfigByKey(String key) {
@@ -135,6 +140,42 @@ class _PlayerControlsSettingsPageState
               ),
             ],
           ),
+          if (Platform.isAndroid)
+            AppSettingSection(
+              title: '车机方向盘',
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Text(
+                    '零跑 2024 款起（C10/C11 等）的车机不把方向盘按键转成系统'
+                    '媒体键，只发一条自家广播，所以不开这项方向盘完全没反应。'
+                    '同一次按键车机还会再发一条系统媒体键，两条通道共用 350 毫秒'
+                    '判重，不会切两首。\n'
+                    '仅限把飞牛直接装在车机系统里时使用：装在跑跑桌面容器里的，'
+                    '方控由桌面接管，开这项只会和桌面抢同一条广播。'
+                    '2021–2023 款是另一套协议，本项无效。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: MediaNotificationSettings.leapmotorWheel,
+                  builder: (context, enabled, _) {
+                    return AppSettingTile(
+                      title: '零跑方向盘控制（2024 款起）',
+                      subtitle: '方向盘上一首 / 下一首 / 播放暂停',
+                      trailing: Switch.adaptive(
+                        value: enabled,
+                        onChanged: (value) {
+                          MediaNotificationSettings.setLeapmotorWheel(value);
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
           AppSettingSection(
             title: '底部操作栏',
             children: [

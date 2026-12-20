@@ -22,6 +22,7 @@
 - **播放历史** — 记录与浏览播放历史
 - **定时音量** — 在设定时间段内自动把音量强制到设定值
 - **启动自动打开播放界面** — 可配置启动软件后直接进入播放页
+- **车机方向盘** — 零跑 2024 款起（C10 / C11 等）支持方向盘上一首 / 下一首 / 播放暂停。这一代车机不把方向盘按键转成系统媒体键，需在 设置 → 播放器控制 → 车机方向盘 打开；同一次按键车机的两条通道（自家广播 + 系统媒体键）共用 350 ms 判重，不会一次切两首。仅适用于**直接安装在车机系统里**的情况，装在第三方桌面容器（如跑跑桌面）时方控由桌面接管；2021–2023 款为另一套协议，不适用
 
 ### 歌词与通知
 
@@ -228,9 +229,22 @@ flutter build windows --release
 - 歌词格式（逐字 / 增强逐字 / 逐行 / TTML，含翻译、罗马音）对齐 Lyrico 的 `LrcDocumentFormat`；
 - 后端数据源搜索逻辑移植自 [musicdl](https://github.com/CharlesPikachu/musicdl)（在 FnMusicEnhance 中实现）。
 
+### 车机方向盘控制（零跑 2024 款起）
+
+协议事实与判重策略参考自 [Wh1t3co1azZ/DiPlay-Leapmotor](https://github.com/Wh1t3co1azZ/DiPlay-Leapmotor) 的 `leapmotor-24-27` 分支（[GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html)，版权归其作者）：
+
+- 广播 `com.leapmotor.steerwheelcontrol.media`，int extra `action`：`1` 上一首 / `4` 下一首 / `7` 播放暂停，其余取值（音量、电话）忽略；
+- 2024+ 车机同一次按键会同时产生该广播与一条普通 Android 媒体键，两条通道共用 350 ms 判重窗口；
+- 2021–2023 款为另一套协议（4 类通道 × 38 个 action），本项不适用。
+
+本项目的原生接收器 `LeapmotorWheelKeys.kt` **改写自**该项目的 `Leapmotor24WheelKeys.kt`（GPL-3.0），沿用了其协议解析与 350 ms 判重，把 CarPlay 通路换成本项目的 `audio_service` 播放控制；因而是其衍生作品，同样按 **GPL-3.0** 提供。Dart 桥接 `leapmotor_wheel_keys.dart`、通道注册与设置项为本项目原创，不含上游代码。
+
+来源、改动清单与许可要求见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；协议细节、判重设计与已知限制见 [开发文档/leapmotor-wheel-keys.md](开发文档/leapmotor-wheel-keys.md)。
+
 ## 致谢
 
 - [NagoMusic](https://github.com/Keduoli03/NagoMusic) — 本项目的基础
 - [Lyrico](https://github.com/Replica0110/Lyrico) — 音乐数据匹配 / 歌词格式（Apache-2.0）
 - [musicdl](https://github.com/CharlesPikachu/musicdl) — 后端数据源搜索代码来源
 - [HyperLyric](https://github.com/limczhh/HyperLyric) — 焦点通知 / 灵动岛 API 及 Shizuku 绕过白名单实现等移植来源
+- [DiPlay-Leapmotor](https://github.com/Wh1t3co1azZ/DiPlay-Leapmotor) — 零跑 2024+ 车机方向盘实现来源（GPL-3.0），本项目 `LeapmotorWheelKeys.kt` 由其改写

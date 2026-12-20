@@ -15,7 +15,9 @@ import '../services/feiniu/track_service.dart';
 import '../state/song_state.dart';
 import '../state/settings_state.dart';
 import 'android_platform_service.dart';
+import 'car_home_lyrics_service.dart';
 import 'cover_local_cache.dart';
+import 'leapmotor_wheel_keys.dart';
 import 'media_notification_metadata.dart';
 import 'player_service.dart';
 
@@ -140,6 +142,27 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   List<SongEntity>? _stableRoamQueue;
   String? _lastMediaItemKey;
   String? _lastPlaybackStateKey;
+
+  /// 歌词行合并定时器：连续歌词行（逐字歌词、快速切行）合并成一次发布，
+  /// 避免把车机刷成连帧。尾随触发，保证最后一行不会丢。
+  Timer? _lyricPublishTimer;
+
+  /// 已合并、尚未发布的歌词行。发布时才写入 [_currentLyricLine]，这样
+  /// 播放进度快照触发的 [_syncMediaItem] 不会抢先把新歌词发出去。
+  String? _pendingLyricLine;
+  static const Duration _lyricPublishDebounce = Duration(milliseconds: 250);
+
+  /// 播放状态心跳：只在「播放中」定时补发一次播放状态，用来校正外推出来的
+  /// 进度。真实值是 [PlaybackState.speed] + `updatePosition`，SystemUI 与
+  /// Android 媒体会话客户端会按 speed 外推，因此不需要跟着播放器 250ms 的
+  /// 快照节奏发事件。
+  Timer? _playbackHeartbeatTimer;
+  static const Duration _playbackHeartbeatInterval = Duration(seconds: 10);
+
+  /// 上一次发布播放状态时的进度与时刻，用于识别「用户拖动进度条」这种
+  /// 外推算不出来的跳变。
+  Duration _lastPublishedPosition = Duration.zero;
+  DateTime? _lastStatePublishAt;
   bool _supportsCustomActions = true;
   bool _notificationPermissionRequested = false;
 
@@ -206,7 +229,15 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     MediaNotificationSettings.carBluetoothLyrics.addListener(
       _onNotificationSettingsChanged,
     );
+    // 「副屏歌词·跑跑协议」开关同样需要立刻重发一次元数据（带 / 不带歌词两种
+    // 形态），并在开启时补一份整首 LRC。
+    MediaNotificationSettings.carHomeLyrics.addListener(
+      _onCarHomeLyricsChanged,
+    );
+    // 整首 LRC 每次就绪都要重发一次元数据，让桌面立刻拿到歌词。
+    CarHomeLyricsService.instance.lrc.addListener(_onCarHomeLrcChanged);
     _currentLyricLine = LyricsService.instance.currentLineText.value;
+    _pendingLyricLine = _currentLyricLine;
     _loadPlatformCapabilities();
     _syncFromPlayer();
   }
@@ -363,19 +394,37 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     SongEntity song, {
     bool current = false,
     Uri? artUri,
-  }) => buildMediaNotificationMetadata(
-    song,
-    current: current,
-    isAndroid: io.Platform.isAndroid,
-    isPlaying: player.snapshot.value.isPlaying,
-    showLyrics: MediaNotificationSettings.showLyrics.value,
-    lyricOnTop: MediaNotificationSettings.lyricOnTop.value,
-    carLyricsEnabled: MediaNotificationSettings.carBluetoothLyrics.value,
-    lyricLine: _currentLyricLine,
-    carLyricLine: LyricsService.instance.currentLineText.value,
-    artUri: artUri,
-    artHeaders: FeiNiuApiClient.imageAuthHeaders(),
-  );
+  }) {
+    // 「副屏歌词·跑跑协议」开启时不把歌词写进会话元数据：播放期间 metadata
+    // 零变化，车机桌面不会每换一句歌词就重放一次入场动画。整首 LRC 走
+    // extras 一次性下发（见 [CarHomeLyricsService]），由桌面自己滚动。
+    final muteSessionLyrics = MediaNotificationSettings.carHomeLyrics.value;
+    return buildMediaNotificationMetadata(
+      song,
+      current: current,
+      isAndroid: io.Platform.isAndroid,
+      isPlaying: player.snapshot.value.isPlaying,
+      showLyrics:
+          MediaNotificationSettings.showLyrics.value && !muteSessionLyrics,
+      lyricOnTop: MediaNotificationSettings.lyricOnTop.value,
+      carLyricsEnabled:
+          MediaNotificationSettings.carBluetoothLyrics.value &&
+          !muteSessionLyrics,
+      lyricLine: _currentLyricLine,
+      // 用已发布的歌词行（而不是直接读 LyricsService），和标题保持一致：
+      // 否则播放进度快照触发的发布会把尚未合并的新歌词提前发出去。
+      carLyricLine: _currentLyricLine,
+      // 跑跑协议：整首 LRC 一次性放进 extras（只在当前歌曲、开关打开时带）。
+      // 内容是常量，播放期间不会变化，因此不会触发任何会话事件。
+      carHomeLrc: current && MediaNotificationSettings.carHomeLyrics.value
+          ? CarHomeLyricsService.instance.lrc.value
+          : null,
+      artUri: artUri,
+      // 没有 artUri 时不带认证头：否则 audio_service 会按「需要鉴权的封面」
+      // 走网络加载分支，多一次无效请求。
+      artHeaders: artUri == null ? null : FeiNiuApiClient.imageAuthHeaders(),
+    );
+  }
 
   List<MediaItem> _rootBrowseItems() {
     return <MediaItem>[
@@ -929,6 +978,9 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     if (songId != _lastSongId) {
       _lastSongId = songId;
       _currentLyricLine = null;
+      _pendingLyricLine = null;
+      _lyricPublishTimer?.cancel();
+      _lyricPublishTimer = null;
       _debugLog('song changed to ${snap.song?.title ?? 'none'}');
     }
 
@@ -1109,10 +1161,17 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
         _coverResolving) {
       return;
     }
-    final item = current != null ? _itemFromSong(current, current: true) : null;
+    // 注意：歌词行更新时封面必须照常带上。实测某些车机拿到「无封面」的
+    // Metadata 会切到自己的缺省封面版式，反而制造出「每行歌词换一次版式」
+    // 的闪烁，因此这里不做任何封面裁剪。
+    final item = current != null
+        ? _itemFromSong(current, current: true)
+        : null;
     // itemKey 必须包含车载歌词行：当「通知显示歌词」关闭时，title/artist/
     // displaySubtitle 不含歌词，连续歌词行会产生相同 itemKey 被去重吞掉，
     // 导致车机收不到歌词更新。
+    // 同时必须包含跑跑协议的整首 LRC：歌词是异步加载的，元数据先发布、歌词后
+    // 到达，只带 hashCode 就能在不拼大字符串的前提下感知「歌词到了」。
     final itemKey = item == null
         ? 'none'
         : [
@@ -1123,6 +1182,7 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
             item.displaySubtitle ?? '',
             item.artUri?.toString() ?? '',
             item.extras?['android.media.metadata.LYRICS'] ?? '',
+            item.extras?['android.media.metadata.LYRIC']?.hashCode ?? 0,
           ].join('|');
     if (itemKey == _lastMediaItemKey) return;
     _lastMediaItemKey = itemKey;
@@ -1131,14 +1191,16 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
 
   void _syncPlaybackState(PlaybackSnapshot snap) {
     final next = _stateFromSnap(snap);
+    // 发布键刻意不含 position / bufferedPosition：播放进度每 250ms 都在变，
+    // 把它们算进去等于「每秒给车机发 4 次会话事件」。车机会把每一次会话事件
+    // 当成一次刷新，重新走一遍入库动画（封面墙收拢、卡片重绘），表现就是
+    // 封面跟着不停闪。进度本身由 speed + updatePosition 外推，不需要事件驱动。
     final stateKey = [
       snap.song?.id ?? '',
       snap.index,
       snap.isPlaying,
       next.processingState.name,
       next.queueIndex,
-      snap.position.inMilliseconds,
-      snap.bufferedPosition.inMilliseconds,
       snap.duration?.inMilliseconds ?? -1,
       player.speed.value,
       _isFavorite,
@@ -1149,15 +1211,99 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       MediaNotificationSettings.carBluetoothLyrics.value,
       _supportsCustomActions,
     ].join('|');
-    if (stateKey == _lastPlaybackStateKey) return;
+    // 拖动进度条 / 切歌跳转这类跳变外推不出来，必须真发一次状态。
+    final seeked = _isPositionJump(snap);
+    if (stateKey == _lastPlaybackStateKey && !seeked) {
+      _refreshPlaybackHeartbeat(snap.isPlaying);
+      return;
+    }
     _lastPlaybackStateKey = stateKey;
+    _markStatePublished(snap);
     playbackState.add(next);
+    _refreshPlaybackHeartbeat(snap.isPlaying);
+  }
+
+  /// 当前进度与「上次发布点 + 已过时间 × 倍速」偏差过大 ⇒ 视为一次跳转。
+  bool _isPositionJump(PlaybackSnapshot snap) {
+    final publishedAt = _lastStatePublishAt;
+    if (publishedAt == null) return true;
+    // 暂停时进度本来就不走，若还按倍速外推会算出巨大偏差，把每一次暂停期
+    // 间的事件都误判成跳转。
+    final speed = snap.isPlaying ? player.speed.value : 0.0;
+    final elapsedMs = DateTime.now().difference(publishedAt).inMilliseconds;
+    final expectedMs =
+        _lastPublishedPosition.inMilliseconds + (elapsedMs * speed).round();
+    return (snap.position.inMilliseconds - expectedMs).abs() > 2500;
+  }
+
+  void _markStatePublished(PlaybackSnapshot snap) {
+    _lastPublishedPosition = snap.position;
+    _lastStatePublishAt = DateTime.now();
+  }
+
+  /// 播放中每 [_playbackHeartbeatInterval] 兜底校正一次进度；暂停/停止时
+  /// 直接停掉，避免待机状态下还往车机发事件。
+  void _refreshPlaybackHeartbeat(bool playing) {
+    if (!playing) {
+      _playbackHeartbeatTimer?.cancel();
+      _playbackHeartbeatTimer = null;
+      return;
+    }
+    if (_playbackHeartbeatTimer != null) return;
+    _playbackHeartbeatTimer = Timer.periodic(
+      _playbackHeartbeatInterval,
+      (timer) {
+        final snap = player.snapshot.value;
+        if (!snap.isPlaying) {
+          timer.cancel();
+          _playbackHeartbeatTimer = null;
+          return;
+        }
+        _markStatePublished(snap);
+        playbackState.add(_stateFromSnap(snap));
+      },
+    );
   }
 
   void _onLyricLineChanged() {
-    _currentLyricLine = LyricsService.instance.currentLineText.value;
+    final next = LyricsService.instance.currentLineText.value;
+    // 同一行歌词重复通知（逐字歌词、翻译行回退）直接丢弃，否则会白白
+    // 触发一次 MediaItem 发布。
+    if (next == _pendingLyricLine) return;
+    _pendingLyricLine = next;
+    // 合并连续歌词行：短时间内的多次切行压成一次发布，避免车机连帧刷新。
+    // 播放进度快照触发的 _syncMediaItem 用的是已发布的 _currentLyricLine，
+    // 不会抢先把新歌词发出去，因此这里的合并是有效的。
+    _lyricPublishTimer?.cancel();
+    _lyricPublishTimer = Timer(_lyricPublishDebounce, _flushLyricLine);
+    // 注意：这里不再同步 PlaybackState。播放状态本来就随播放进度快照
+    // 周期性发布，歌词行再补发一次会让同一次歌词切换产生两个会话事件，
+    // 车机侧表现为卡片被刷新两次。
+  }
+
+  /// 把待发布歌词行落实并发布一次 MediaItem。
+  void _flushLyricLine() {
+    _lyricPublishTimer?.cancel();
+    _lyricPublishTimer = null;
+    if (_pendingLyricLine == _currentLyricLine) return;
+    _currentLyricLine = _pendingLyricLine;
     _syncMediaItem();
-    _syncPlaybackState(player.snapshot.value);
+  }
+
+  /// 「副屏歌词·跑跑协议」开关变化：重发一次元数据（让 artist / subtitle 立刻
+  /// 收起或恢复歌词）。整首 LRC 由 [CarHomeLyricsService] 重新计算后通知本服务
+  /// 发布，因此这里只需要让缓存失效。
+  void _onCarHomeLyricsChanged() {
+    _lastMediaItemKey = null;
+    CarHomeLyricsService.instance.invalidate();
+    _syncMediaItem();
+  }
+
+  /// 整首 LRC 就绪 / 切歌清空时重新发布一次元数据。一条歌只发生一两次，
+  /// 播放期间不会重复触发。
+  void _onCarHomeLrcChanged() {
+    _lastMediaItemKey = null;
+    _syncMediaItem();
   }
 
   void _onNotificationSettingsChanged() {
@@ -1166,7 +1312,14 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     } else {
       _currentLyricLine = LyricsService.instance.currentLineText.value;
     }
+    _pendingLyricLine = _currentLyricLine;
+    _lyricPublishTimer?.cancel();
+    _lyricPublishTimer = null;
+    // 设置变了要重发完整元数据（含封面），同时立刻重发一次播放状态，
+    // 让车机/通知栏上的按钮与文案同步（这是用户操作，允许发事件）。
     _syncMediaItem();
+    _lastPlaybackStateKey = null;
+    _markStatePublished(player.snapshot.value);
     playbackState.add(_stateFromSnap(player.snapshot.value));
   }
 
@@ -1189,15 +1342,19 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   // ---- 通知按钮回调 ----
 
   @override
-  Future<void> skipToNext() {
+  Future<void> skipToNext() async {
+    // 零跑 2024+ 会把同一次方控按键再发一条普通媒体键；车机广播已经执行过时
+    // 这里必须丢弃，否则一次按键切两首。开关关闭时该方法恒为 true。
+    if (!await LeapmotorWheelKeys.instance.claimNext()) return;
     _debugLog('skipToNext action');
-    return player.next();
+    await player.next();
   }
 
   @override
-  Future<void> skipToPrevious() {
+  Future<void> skipToPrevious() async {
+    if (!await LeapmotorWheelKeys.instance.claimPrevious()) return;
     _debugLog('skipToPrevious action');
-    return player.previous();
+    await player.previous();
   }
 
   @override
@@ -1248,15 +1405,17 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   }
 
   @override
-  Future<void> play() {
+  Future<void> play() async {
+    if (!await LeapmotorWheelKeys.instance.claimPlayPause()) return;
     _debugLog('play action');
-    return player.play();
+    await player.play();
   }
 
   @override
-  Future<void> pause() {
+  Future<void> pause() async {
+    if (!await LeapmotorWheelKeys.instance.claimPlayPause()) return;
     _debugLog('pause action');
-    return player.pause();
+    await player.pause();
   }
 
   @override

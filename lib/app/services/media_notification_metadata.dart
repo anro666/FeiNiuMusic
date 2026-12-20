@@ -13,6 +13,7 @@ import 'media_notification_car_lyrics.dart';
   required bool carLyricsEnabled,
   required String? lyricLine,
   required String? carLyricLine,
+  String? carHomeLrc,
   Uri? artUri,
   Map<String, String>? artHeaders,
 }) {
@@ -31,6 +32,15 @@ import 'media_notification_car_lyrics.dart';
   final lyricsOnTop = lyricOnTop && notificationLine != null;
   // SystemUI reads ARTIST for its second line, ignoring DISPLAY_SUBTITLE.
   final androidSubtitle = isAndroid && !lyricOnTop ? notificationLine : null;
+  // 跑跑系车机（零跑 carhome）的副屏歌词协议：整首 LRC 放在 extras 里一次性给出，
+  // 桌面自己按时间轴滚动。key 与酷狗车机版完全一致（单数 LYRIC，不是 LYRICS）。
+  final extras = <String, dynamic>{};
+  if (carLyricsActive) {
+    extras['android.media.metadata.LYRICS'] = carLyricLine ?? '';
+  }
+  if (carHomeLrc != null && carHomeLrc.isNotEmpty) {
+    extras['android.media.metadata.LYRIC'] = carHomeLrc;
+  }
   final item = MediaItem(
     id: song.id,
     title:
@@ -58,9 +68,7 @@ import 'media_notification_car_lyrics.dart';
               : song.artistDisplayName)
         : null,
     artHeaders: artHeaders,
-    extras: carLyricsActive
-        ? <String, dynamic>{'android.media.metadata.LYRICS': carLyricLine ?? ''}
-        : null,
+    extras: extras.isEmpty ? null : extras,
   );
   // AVRCP compares the active queue item's title/artist with session metadata.
   // Lyrics differ from the static queue, including when playback is paused.

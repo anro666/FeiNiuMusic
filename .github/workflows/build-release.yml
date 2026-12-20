@@ -298,7 +298,12 @@ jobs:
         with:
           name: macos-build
           path: macos-artifact/
-      - name: 下载 iOS 产物
+      # iOS 不在 publish 的 needs 里（见 build-ios 注释：构建失败不影响其他平台
+      # 发布）。所以 publish 跑到这一步时 ios-build 可能还没上传、或压根没产出，
+      # 直接硬下载会报 "Artifact not found for name: ios-build" 并让整个 job 失败，
+      # 连 Release 都发不出来。这里允许缺失。
+      - name: 下载 iOS 产物（可选，缺失不阻断发布）
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: ios-build
@@ -308,6 +313,8 @@ jobs:
           tag_name: v${{ env.VERSION }}
           name: v${{ env.VERSION }}
           body_path: release_notes.txt
+          # ipa 缺失时只跳过该文件，不视为错误
+          fail_on_unmatched_files: false
           files: |
             android-artifact/FeiNiuMusic-v*.apk
             android-artifact/FnMusicEnhance-*.fpk

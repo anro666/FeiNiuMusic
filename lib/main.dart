@@ -17,7 +17,9 @@ import 'app/services/backup/backup_service.dart';
 import 'app/services/debug_log_service.dart';
 import 'app/services/desktop_tray_service.dart';
 import 'app/services/fn_auto_reconnect_service.dart';
+import 'app/services/car_home_lyrics_service.dart';
 import 'app/services/island_lyric_service.dart';
+import 'app/services/leapmotor_wheel_keys.dart';
 import 'app/services/macos_status_bar_service.dart';
 import 'app/services/macos_app_exit_service.dart';
 import 'app/services/player_service.dart';
@@ -36,6 +38,7 @@ import 'app/services/song_match/match_source_state.dart';
 import 'app/state/settings_island_lyric.dart';
 import 'app/state/settings_lyric_companion.dart';
 import 'app/state/settings_match.dart';
+import 'app/state/settings_notification_state.dart';
 import 'app/state/settings_state.dart';
 import 'pages/player/desktop_lyrics_window.dart';
 
@@ -190,6 +193,14 @@ Future<void> main(List<String> args) async {
   await IslandLyricSettings.ensureLoaded();
   if (Platform.isAndroid) {
     IslandLyricService.start();
+    // 跑跑桌面副屏歌词：把整首 LRC 一次性写进会话元数据的
+    // extras["android.media.metadata.LYRIC"]，播放期间元数据零变化，桌面
+    // 自己按时间轴滚词 —— 这是酷狗副屏不跳的原因。仅在开关打开时推送。
+    CarHomeLyricsService.instance.start();
+    // 零跑（2024 款起）方向盘媒体键：先读设置，再按开关决定是否注册广播
+    // 接收器。默认关闭，重启后已开启的开关也能立刻生效。
+    await MediaNotificationSettings.ensureLoaded();
+    LeapmotorWheelKeys.instance.start();
   }
   // 数据源匹配设置 + 服务端增强（FnMusicEnhance）设置：启动时加载。
   await MatchSettings.ensureLoaded();
