@@ -380,9 +380,7 @@ jobs:
       CI_SUFFIX: ${{ inputs.is_preview && format('-ci{0}', needs.prepare.outputs.ci_number) || '' }}
     if: ${{ !inputs.build_targets || inputs.build_targets == 'all' || contains(format(',{0},', inputs.build_targets), ',macos,') }}
     needs: prepare
-    # macos-latest 已迁移到 arm64 队列，容量紧张时长期无法分配 Runner。
-    # 固定 Intel 镜像；Flutter 构建 macOS 应用不依赖宿主为 Apple Silicon。
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -444,8 +442,7 @@ jobs:
       CI_SUFFIX: ${{ inputs.is_preview && format('-ci{0}', needs.prepare.outputs.ci_number) || '' }}
     if: ${{ !inputs.build_targets || inputs.build_targets == 'all' || contains(format(',{0},', inputs.build_targets), ',ios,') }}
     needs: prepare
-    # iOS 从 Intel 宿主交叉编译 arm64 应用即可，避开 arm64 Runner 的容量队列。
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -587,12 +584,7 @@ jobs:
         with:
           name: macos-build
           path: macos-artifact/
-      # iOS 不在 publish 的 needs 里（见 build-ios 注释：构建失败不影响其他平台
-      # 发布）。所以 publish 跑到这一步时 ios-build 可能还没上传、或压根没产出，
-      # 直接硬下载会报 "Artifact not found for name: ios-build" 并让整个 job 失败，
-      # 连 Release 都发不出来。这里允许缺失。
-      - name: 下载 iOS 产物（可选，缺失不阻断发布）
-        continue-on-error: true
+      - name: 下载 iOS 产物
         if: ${{ !inputs.build_targets || inputs.build_targets == 'all' || contains(format(',{0},', inputs.build_targets), ',ios,') }}
         uses: actions/download-artifact@v4
         with:
@@ -666,8 +658,6 @@ jobs:
           overwrite_files: true
           append_body: ${{ inputs.is_preview }}
           body_path: release_notes.txt
-          # ipa 缺失时只跳过该文件，不视为错误
-          fail_on_unmatched_files: false
           files: |
             android-artifact/FeiNiuMusic-v*.apk
             android-artifact/FnMusicEnhance-*.fpk
