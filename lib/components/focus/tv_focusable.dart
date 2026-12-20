@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app/state/settings_layout_state.dart';
+
 /// TV 焦点环包装：给可聚焦控件加一圈明显的主题色描边 + 轻微放大，
 /// 并在获得焦点时响应遥控器确认键（Enter/Space/Select）。
 ///
@@ -23,18 +25,24 @@ import 'package:flutter/services.dart';
 ///   的可聚焦元素。
 class TvFocusable extends StatefulWidget {
   final Widget child;
+  final bool enabled;
+  final bool allowDescendants;
   final BorderRadius? borderRadius;
   final double ringWidth;
   final bool autofocus;
   final VoidCallback? onActivate;
+  final bool Function(LogicalKeyboardKey)? onDirectionalKey;
 
   const TvFocusable({
     super.key,
     required this.child,
+    this.enabled = true,
+    this.allowDescendants = false,
     this.borderRadius,
     this.ringWidth = 3,
     this.autofocus = false,
     this.onActivate,
+    this.onDirectionalKey,
   });
 
   @override
@@ -56,6 +64,15 @@ class _TvFocusableState extends State<TvFocusable> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    if (widget.onDirectionalKey != null &&
+        (key == LogicalKeyboardKey.arrowUp ||
+            key == LogicalKeyboardKey.arrowDown ||
+            key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight)) {
+      return widget.onDirectionalKey!(key)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
     final isActivate = key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.space;
@@ -66,12 +83,13 @@ class _TvFocusableState extends State<TvFocusable> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
     final scheme = Theme.of(context).colorScheme;
     return Focus(
       focusNode: _ownNode,
       autofocus: widget.autofocus,
-      descendantsAreFocusable: false,
-      descendantsAreTraversable: false,
+      descendantsAreFocusable: widget.allowDescendants,
+      descendantsAreTraversable: widget.allowDescendants,
       onFocusChange: (focused) => setState(() => _focused = focused),
       onKeyEvent: _handleKey,
       child: AnimatedScale(
@@ -114,6 +132,47 @@ class _TvFocusableState extends State<TvFocusable> {
                 )
               : widget.child,
         ),
+      ),
+    );
+  }
+}
+
+
+/// TV 遥控器菜单键操作：只响应当前获得焦点的列表项。
+class TvContextMenuIntent extends Intent {
+  const TvContextMenuIntent();
+}
+
+class TvContextMenuAction extends StatelessWidget {
+  final Widget child;
+  final VoidCallback? onInvoke;
+
+  const TvContextMenuAction({
+    super.key,
+    required this.child,
+    required this.onInvoke,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!AppLayoutSettings.tvMode.value || onInvoke == null) return child;
+    return Shortcuts(
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.contextMenu):
+            TvContextMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            TvContextMenuIntent(),
+      },
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          TvContextMenuIntent: CallbackAction<TvContextMenuIntent>(
+            onInvoke: (_) {
+              onInvoke!.call();
+              return null;
+            },
+          ),
+        },
+        child: child,
       ),
     );
   }

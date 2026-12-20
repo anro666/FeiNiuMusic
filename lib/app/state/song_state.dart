@@ -16,6 +16,7 @@ class SongEntity {
   final bool isFavorite;
   final String? coverId;
   final String? audioSpec;
+  final String? audioPath; // NAS 音频文件绝对路径，仅保留在内存中
   final int? trackNumber;
   final int? discNumber;
   final int? updatedAt; // 服务端 updatedAt 时间戳，用于 CDN 缓存刷新
@@ -39,6 +40,7 @@ class SongEntity {
     this.isFavorite = false,
     this.coverId,
     this.audioSpec,
+    this.audioPath,
     this.trackNumber,
     this.discNumber,
     this.updatedAt,
@@ -82,6 +84,65 @@ class SongEntity {
           .toList();
     } catch (_) {
       return const [];
+    }
+  }
+
+  /// 读取 album JSON 中专辑自身图片的更新时间。
+  int? get albumUpdatedAt {
+    try {
+      final map = jsonDecode(album ?? '') as Map<String, dynamic>;
+      final value = map['updatedAt'];
+      return value is int ? value : int.tryParse(value?.toString() ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 解析第一个 artist 的更新时间。
+  int? get firstArtistUpdatedAt {
+    try {
+      final list = jsonDecode(artist) as List<dynamic>;
+      if (list.isEmpty) return null;
+      final value = (list.first as Map<String, dynamic>)['updatedAt'];
+      return value is int ? value : int.tryParse(value?.toString() ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 解析指定 guid 歌手的更新时间。
+  int? artistUpdatedAtForGuid(String? guid) {
+    if (guid == null || guid.isEmpty) return null;
+    try {
+      final list = jsonDecode(artist) as List<dynamic>;
+      for (final e in list) {
+        final m = e as Map<String, dynamic>;
+        if (m['guid'] == guid) {
+          final value = m['updatedAt'];
+          return value is int ? value : int.tryParse(value?.toString() ?? '');
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 解析指定名称歌手的更新时间。
+  int? artistUpdatedAtForName(String? name) {
+    if (name == null || name.isEmpty) return null;
+    try {
+      final list = jsonDecode(artist) as List<dynamic>;
+      for (final e in list) {
+        final m = e as Map<String, dynamic>;
+        if (m['name'] == name) {
+          final value = m['updatedAt'];
+          return value is int ? value : int.tryParse(value?.toString() ?? '');
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -254,6 +315,7 @@ class SongEntity {
     bool? isFavorite,
     String? coverId,
     String? audioSpec,
+    String? audioPath,
     int? trackNumber,
     int? discNumber,
     int? updatedAt,
@@ -277,6 +339,7 @@ class SongEntity {
       isFavorite: isFavorite ?? this.isFavorite,
       coverId: coverId ?? this.coverId,
       audioSpec: audioSpec ?? this.audioSpec,
+      audioPath: audioPath ?? this.audioPath,
       trackNumber: trackNumber ?? this.trackNumber,
       discNumber: discNumber ?? this.discNumber,
       updatedAt: updatedAt ?? this.updatedAt,

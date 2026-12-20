@@ -5,6 +5,7 @@ import 'package:signals_flutter/signals_flutter.dart' hide computed;
 import '../../app/services/car_home_lyrics_service.dart';
 import '../../app/services/media_notification_service.dart';
 import '../../app/services/island_lyric_service.dart';
+import '../../app/services/floating_lyrics_service.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/state/settings_island_lyric.dart';
 import '../../app/state/settings_state.dart';
@@ -274,6 +275,32 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                 ],
               ),
               AppSettingSection(
+                title: '手机悬浮歌词',
+                children: [
+                  ValueListenableBuilder<bool>(
+                    valueListenable: FloatingLyricsSettings.enabled,
+                    builder: (context, enabled, _) => AppSettingSwitchTile(
+                      title: '悬浮歌词',
+                      subtitle: '在其他应用上层显示当前歌词，需授予悬浮窗权限',
+                      value: enabled,
+                      onChanged: (value) async {
+                        if (value && !await FloatingLyricsService.hasOverlayPermission()) {
+                          final opened = await FloatingLyricsService.openOverlaySettings();
+                          if (!context.mounted) return;
+                          AppToast.show(
+                            context,
+                            opened ? '请在系统设置中允许飞牛音乐显示在其他应用上层，然后返回开启' : '无法打开悬浮窗权限设置',
+                            type: opened ? ToastType.info : ToastType.error,
+                          );
+                          return;
+                        }
+                        await FloatingLyricsSettings.setEnabled(value);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              AppSettingSection(
                 title: '通知歌词灵动岛',
                 children: [
                   // 灵动岛歌词主开关 + 子选项：两者都不可用时整个区块隐藏
@@ -328,7 +355,7 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
                 valueListenable: IslandLyricSettings.notificationType,
                 builder: (context, type, _) {
                   return Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

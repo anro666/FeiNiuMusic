@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../app/services/feiniu/api_client.dart';
 import '../../../app/state/settings_layout_state.dart';
 import '../../../app/state/song_state.dart';
+import '../../../app/theme/app_tokens.dart';
 import '../../../app/tv/tv_layout.dart';
 import '../../../components/focus/tv_focusable.dart';
 import 'home_glass_play_button.dart';
@@ -63,6 +64,9 @@ class HomeHeroBanner extends StatelessWidget {
             ),
             httpHeaders: FeiNiuApiClient.imageAuthHeaders(),
             fit: BoxFit.cover,
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
+            useOldImageOnUrlChange: true,
             placeholder: (_, _) => _HeroFallback(song: song),
             errorWidget: (_, _, _) => _HeroFallback(song: song),
           )
@@ -157,7 +161,7 @@ class HomeHeroBanner extends StatelessWidget {
                         fontSize: 18 * scale,
                         fontWeight: FontWeight.w700,
                         color: Colors.white,
-                        letterSpacing: -0.2,
+                        letterSpacing: 0,
                       ),
                     ),
                     SizedBox(height: 2 * scale),
@@ -233,11 +237,7 @@ class _TvPlayButton extends StatelessWidget {
     final scale = AppLayoutSettings.tvMode.value
         ? TvLayout.uiScale(context)
         : 1.0;
-    return HomeGlassPlayButton(
-      onPlay: onPlay,
-      size: 56 * scale,
-      color: Colors.white,
-    );
+    return HomeGlassPlayButton(onPlay: onPlay, size: 52 * scale);
   }
 }
 
@@ -252,18 +252,28 @@ class _TvRefreshButton extends StatelessWidget {
     final scale = AppLayoutSettings.tvMode.value
         ? TvLayout.uiScale(context)
         : 1.0;
+    // 一张图上只放一个实心圆（播放）；换一首用带投影的纯图标，不再加圆底。
     return Material(
-      color: Colors.black.withValues(alpha: 0.32),
+      type: MaterialType.transparency,
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onRefresh,
         child: Padding(
           padding: EdgeInsets.all(8 * scale),
-          child: Icon(
-            Icons.refresh_rounded,
-            size: 20 * scale,
-            color: Colors.white.withValues(alpha: 0.9),
+          child: Tooltip(
+            message: '换一首',
+            child: Icon(
+              Icons.refresh_rounded,
+              size: 22 * scale,
+              color: AppTokens.dark.textPrimary,
+              shadows: [
+                Shadow(
+                  color: Theme.of(context).shadowColor.withValues(alpha: 0.5),
+                  blurRadius: 6,
+                ),
+              ],
+            ),
           ),
         ),
       ),

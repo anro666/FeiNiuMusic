@@ -16,6 +16,7 @@ import '../../app/tv/tv_layout.dart';
 import '../../app/utils/api_cache_manager.dart';
 import '../../app/utils/deferred_page_init_mixin.dart';
 import '../../components/index.dart';
+import '../../components/focus/tv_focusable.dart';
 import '../../pages/search/search_page.dart';
 import 'library_detail_pages.dart';
 import 'library_metadata.dart';
@@ -74,7 +75,6 @@ class _AlbumsPageState extends State<AlbumsPage>
 
   late final _loading = createSignal(true);
   late final _loadingMore = createSignal(false);
-  late final _isRefreshing = createSignal(false);
   late final _groups = createSignal<List<AlbumGroup>>([]);
   late final _sortMode = createSignal(albumsDefaultSortMode);
   late final _ascending = createSignal(albumsDefaultAscending);
@@ -270,7 +270,7 @@ class _AlbumsPageState extends State<AlbumsPage>
     final memoryCacheSize = coverMemoryCacheDimensionOf(context, 160);
     for (final g in groups.take(count)) {
       if (g.coverId != null && g.coverId!.isNotEmpty) {
-        final url = api.coverUrl(g.coverId!, size: FeiNiuApiClient.coverRequestSize, updatedAt: null);
+        final url = api.coverUrl(g.coverId!, size: FeiNiuApiClient.coverRequestSize, updatedAt: g.album.updatedAt);
         unawaited(precacheImage(
           ResizeImage.resizeIfNeeded(
             memoryCacheSize,
@@ -322,27 +322,21 @@ class _AlbumsPageState extends State<AlbumsPage>
     }
 
     if (forceRefresh) {
-      _isRefreshing.value = true;
-      try {
-        final groups = await fetch();
-        if (mounted) {
-          _groups.value = groups;
-          _loading.value = false;
-          _preloadCovers(groups);
-        }
-        await ApiCacheManager.instance.set(
-          scope: 'album_list',
-          key: cacheKey,
-          jsonData: jsonEncode(groups.map((g) => g.toJson()).toList()),
-        );
-      } finally {
-        if (mounted) _isRefreshing.value = false;
+      final groups = await fetch();
+      if (mounted) {
+        _groups.value = groups;
+        _loading.value = false;
+        _preloadCovers(groups);
       }
+      await ApiCacheManager.instance.set(
+        scope: 'album_list',
+        key: cacheKey,
+        jsonData: jsonEncode(groups.map((g) => g.toJson()).toList()),
+      );
       return;
     }
 
     // 非 forceRefresh 模式：有缓存秒加载，无缓存同步等网络
-    _isRefreshing.value = true;
     try {
       void onData(List<AlbumGroup>? data) {
         if (mounted) {
@@ -351,7 +345,6 @@ class _AlbumsPageState extends State<AlbumsPage>
             _loading.value = false;
             _preloadCovers(data);
           }
-          _isRefreshing.value = false; // 后台刷新完成
         }
       }
 
@@ -377,7 +370,6 @@ class _AlbumsPageState extends State<AlbumsPage>
       debugPrint('[AlbumsPage] load complete, groups=${_groups.value.length}, cached=$cached');
     } catch (_) {
       if (!mounted) return;
-      _isRefreshing.value = false;
       if (_groups.value.isEmpty) _groups.value = [];
       _loading.value = false;
     }
@@ -396,10 +388,16 @@ class _AlbumsPageState extends State<AlbumsPage>
   void _showSortSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) {
-        return SortSheet(
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .85,
+          ),
+          child: SortSheet(
           title: '专辑排序',
+          scrollable: true,
           options: const [
             SortOption(key: 'newTrackAddedAt', label: '更新日期', icon: Icons.update),
             SortOption(key: 'releaseYear', label: '发行年份', icon: Icons.calendar_today),
@@ -486,6 +484,7 @@ class _AlbumsPageState extends State<AlbumsPage>
               );
             },
           ),
+          ),
         );
       },
     );
@@ -553,23 +552,29 @@ class _AlbumsPageState extends State<AlbumsPage>
                     );
                   }
                   final g = _groups.value[index];
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      Navigator.of(context).push(
-                        buildAppPageRoute(
-                          (_) => AlbumDetailPage(
-                            albumName: g.name,
-                            albumGuid: g.album.guid,
-                            onMetadataChanged: (metadata) {
-                              if (!mounted) return;
-                              _applyMetadataUpdate(g.album.guid, metadata);
-                            },
-                          ),
+                  void openAlbum() {
+                    Navigator.of(context).push(
+                      buildAppPageRoute(
+                        (_) => AlbumDetailPage(
+                          albumName: g.name,
+                          albumGuid: g.album.guid,
+                          onMetadataChanged: (metadata) {
+                            if (!mounted) return;
+                            _applyMetadataUpdate(g.album.guid, metadata);
+                          },
                         ),
-                      );
-                    },
-                    onLongPress: () {},
+                      ),
+                    );
+                  }
+
+                  return TvFocusable(
+                    enabled: AppLayoutSettings.tvMode.value,
+                    borderRadius: BorderRadius.circular(16),
+                    onActivate: openAlbum,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: openAlbum,
+                      onLongPress: () {},
                     child: Padding(
                       padding: const EdgeInsets.all(4),
                       child: LayoutBuilder(
@@ -607,6 +612,7 @@ class _AlbumsPageState extends State<AlbumsPage>
                                       alignment: Alignment.topLeft,
                                       child: _AlbumCover(
                                         coverId: g.coverId,
+                                        updatedAt: g.album.updatedAt,
                                         size: size,
                                         borderRadius: 16,
                                         albumName: g.name,
@@ -634,6 +640,7 @@ class _AlbumsPageState extends State<AlbumsPage>
                           );
                         },
                       ),
+                    ),
                     ),
                   );
                 }, childCount: _groups.value.length + (_loadingMore.value ? 1 : 0)),
@@ -686,7 +693,6 @@ class _AlbumsPageState extends State<AlbumsPage>
         extendBodyBehindAppBar: true,
         appBar: AppTopBar(
           title: '专辑',
-          isRefreshing: _isRefreshing.value,
           leading: useBottomNavigation || AppLayoutSettings.tvMode.value
               ? null
               : IconButton(
@@ -733,6 +739,7 @@ class _AlbumsPageState extends State<AlbumsPage>
 
 class _AlbumCover extends StatelessWidget {
   final String? coverId;
+  final int? updatedAt;
   final double size;
   final double borderRadius;
   final Widget placeholder;
@@ -740,6 +747,7 @@ class _AlbumCover extends StatelessWidget {
 
   const _AlbumCover({
     required this.coverId,
+    this.updatedAt,
     required this.size,
     required this.borderRadius,
     required this.placeholder,
@@ -750,6 +758,13 @@ class _AlbumCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return CoverStroke(
+      borderRadius: borderRadius,
+      child: _buildCover(context),
+    );
+  }
+
+  Widget _buildCover(BuildContext context) {
     final theme = Theme.of(context);
     final memoryCacheSize = coverMemoryCacheDimensionOf(context, size);
     if (coverId == null || coverId!.isEmpty) {
@@ -773,8 +788,9 @@ class _AlbumCover extends StatelessWidget {
         ),
       );
     }
-    final coverUrl =
-        FeiNiuApiClient.instance.coverUrl(coverId!, size: FeiNiuApiClient.coverRequestSize);
+    final coverUrl = FeiNiuApiClient.instance.coverUrl(
+      coverId!, size: FeiNiuApiClient.coverRequestSize, updatedAt: updatedAt,
+    );
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: CachedNetworkImage(
@@ -785,6 +801,9 @@ class _AlbumCover extends StatelessWidget {
         memCacheWidth: memoryCacheSize,
         memCacheHeight: memoryCacheSize,
         fit: BoxFit.cover,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
+        useOldImageOnUrlChange: true,
         placeholder: (context, url) =>
             SizedBox(width: size, height: size, child: placeholder),
         errorWidget: (context, url, error) =>

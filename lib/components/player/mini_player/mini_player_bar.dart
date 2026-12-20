@@ -1,16 +1,15 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../../../app/services/lyrics/lyrics_service.dart';
 import '../../../app/services/player_service.dart';
 import '../../../app/router/app_router.dart';
 import '../../../app/state/settings_state.dart';
+import '../../../app/state/settings_layout_state.dart';
 import '../../../app/state/song_state.dart';
-import '../../../app/theme/app_glass_theme.dart';
-import '../../common/glass_gate.dart';
 import '../../player/lyric_preview.dart';
+import '../../focus/tv_focusable.dart';
 import '../../../pages/player/player_page.dart';
 import '../../../pages/player/widgets/player_bottom_panel.dart';
 import '../vinyl_disc.dart';
@@ -39,6 +38,9 @@ class MiniPlayerBar extends StatelessWidget {
   final Widget? trailing;
   final bool vinyl;
 
+  @visibleForTesting
+  final WidgetBuilder? drawerPageBuilder;
+
   MiniPlayerBar({
     super.key,
     PlayerService? player,
@@ -51,6 +53,7 @@ class MiniPlayerBar extends StatelessWidget {
     this.enableSwipe = true,
     this.trailing,
     this.vinyl = false,
+    this.drawerPageBuilder,
   }) : player = player ?? PlayerService.instance;
 
   @override
@@ -58,14 +61,9 @@ class MiniPlayerBar extends StatelessWidget {
     // Follow the same panel blur slider as cards/settings panels so the
     // bottom music bar (which the setting description explicitly names) reacts
     // to the "高斯模糊强度" slider instead of a hardcoded blur.
-    return ValueListenableBuilder<bool>(
-      valueListenable: AppBackgroundSettings.panelBlurEnabled,
-      builder: (context, blurEnabled, _) {
-        final baseStrength = blurEnabled
-            ? AppBackgroundSettings.panelBlurStrength.value
-            : 0.0;
-        return _buildBar(context, baseStrength);
-      },
+    return ValueListenableBuilder<double>(
+      valueListenable: AppBackgroundSettings.effectivePanelBlurValue,
+      builder: (context, baseStrength, _) => _buildBar(context, baseStrength),
     );
   }
 
@@ -121,8 +119,6 @@ class MiniPlayerBar extends StatelessWidget {
         ];
 
         // 内容层（不含背景）：Material + InkWell + 内部 Row。
-        // 玻璃分支直接放进 GlassContainer，由 shader 提供背景；实色分支
-        // 外套带底色容器。共用同一子树保证两种外观内容一致。
         final inner = Material(
           color: Colors.transparent,
           child: InkWell(
@@ -236,33 +232,6 @@ class MiniPlayerBar extends StatelessWidget {
           child: inner,
         );
 
-        // 玻璃面只作为「背景层」：GlassContainer 内不放内容，只放一个占满的
-        // 空子层贡献玻璃形状/尺寸。内容（inner，含逐字歌词/进度环）作为
-        // Stack 中的兄弟层叠在玻璃之上，与玻璃自己的 RepaintBoundary 分离。
-        // 否则逐字歌词每帧重绘都在玻璃的 RepaintBoundary 内，会带动整块
-        // 玻璃 blur+shader 重新采样（与下方 original 分支把 BackdropFilter
-        // 与内容分层、避免动画触发整页重新模糊是同一思路）。
-        final glassSurface = GlassContainer(
-          shape: LiquidRoundedRectangle(borderRadius: radius),
-          clipBehavior: Clip.antiAlias,
-          // 与底栏同款深折射参数，但玻璃罩更透（白 24% → 白 10%）：迷你播放器
-          // 是大面积全宽面板，同样不透明度会罩成一片白雾（「像高斯模糊」），
-          // 降低罩子后背后内容透出更多、折射可见，才有玻璃的通透感。
-          settings: kAppGlassSurfaceSettings.copyWith(
-            glassColor: vinyl
-                ? scheme.surface.withValues(alpha: .55)
-                : const Color(0x1AFFFFFF),
-          ),
-          // 独立渲染层 + 与全局主题一致的 standard 质量（0.30.2 Skia 路径下
-          // premium 需要 blend group 多通道，且滚动时整条全宽面板逐帧重采样，
-          // 是滚动黑屏闪烁/掉帧的主要来源；Windows 端本就静态封顶 standard，
-          // 此改动仅影响 macOS 观感——折射略弱）。如偏好更通透的折射可改回
-          // premium，但需接受滚动时的重采样开销。
-          useOwnLayer: true,
-          quality: GlassQuality.standard,
-          child: const SizedBox.expand(),
-        );
-
         final bar = Padding(
           padding: padding,
           child: Container(
@@ -273,53 +242,41 @@ class MiniPlayerBar extends StatelessWidget {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(radius),
-              child: GlassGate(
-                original: isBlurred
-                    ? Stack(
-                        children: [
-                          // 毛玻璃与内容分层：BackdropFilter 只负责把底下的
-                          // 页面背景模糊，内容（含逐字歌词）作为锐利层叠在毛玻璃
-                          // 之上。若把内容放进 BackdropFilter 内部，逐字歌词每帧
-                          // 动画都会触发整页重新模糊，底栏就会卡顿；分层后动画
-                          // 重绘只重绘内容层，不碰模糊层。
-                          //
-                          // BackdropFilter 不能放进 RepaintBoundary：它的结果依赖
-                          // 背后已经绘制的画面，桌面端窗口缩放/侧栏动画时若缓存
-                          // 该层，会复用旧位置的背景采样，形成整条播放栏重影。
-                          Positioned.fill(
-                            child: BackdropFilter(
-                              filter: ImageFilter.blur(
-                                sigmaX: blurStrength,
-                                sigmaY: blurStrength,
-                              ),
-                              child: const SizedBox.expand(),
+              child: isBlurred
+                  ? Stack(
+                      children: [
+                        // 模糊层与内容分离，避免逐字歌词动画触发背景重复采样。
+                        Positioned.fill(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(
+                              sigmaX: blurStrength,
+                              sigmaY: blurStrength,
                             ),
+                            child: const SizedBox.expand(),
                           ),
-                          // 缓存锐利的前景内容，而不是依赖背景采样的模糊层。
-                          RepaintBoundary(child: content),
-                        ],
-                      )
-                    : content,
-                // 液体玻璃变体：玻璃面采样背后的页面背景做实时模糊，内容层
-                // （含逐字歌词动画）作为锐利层叠在玻璃之上、独立于玻璃的
-                // RepaintBoundary —— 动画重绘不触发玻璃重新采样。
-                glass: Stack(
-                  children: [
-                    Positioned.fill(child: glassSurface),
-                    inner,
-                  ],
-                ),
-              ),
+                        ),
+                        RepaintBoundary(child: content),
+                      ],
+                    )
+                  : content,
             ),
           ),
         );
-        if (!vinyl) return bar;
-        return Align(
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: bar,
-          ),
+        final playerBar = !vinyl
+            ? bar
+            : Align(
+                heightFactor: 1,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: bar,
+                ),
+              );
+
+        // 上滑时以手指位移驱动播放页抽屉；点击仍沿用原有路由打开方式。
+        return MiniPlayerDragDrawer(
+          enabled: hasSong,
+          pageBuilder: drawerPageBuilder,
+          child: playerBar,
         );
       },
     );
@@ -464,6 +421,7 @@ class MiniPlayerInfo extends StatelessWidget {
   /// 封面与标题/歌词之间的间距。
   final double artworkGap;
   final bool desktopTypography;
+  final String? titleOverride;
 
   const MiniPlayerInfo({
     super.key,
@@ -474,6 +432,7 @@ class MiniPlayerInfo extends StatelessWidget {
     this.artwork,
     this.artworkGap = 11,
     this.desktopTypography = false,
+    this.titleOverride,
   });
 
   @override
@@ -487,6 +446,7 @@ class MiniPlayerInfo extends StatelessWidget {
         artwork: artwork,
         artworkGap: artworkGap,
         desktopTypography: desktopTypography,
+        titleOverride: titleOverride,
       );
     }
     return _SwipeableInfo(
@@ -496,6 +456,7 @@ class MiniPlayerInfo extends StatelessWidget {
       artwork: artwork,
       artworkGap: artworkGap,
       desktopTypography: desktopTypography,
+      titleOverride: titleOverride,
     );
   }
 }
@@ -507,6 +468,7 @@ class _InfoContent extends StatelessWidget {
   final Widget? artwork;
   final double artworkGap;
   final bool desktopTypography;
+  final String? titleOverride;
 
   const _InfoContent({
     required this.song,
@@ -515,6 +477,7 @@ class _InfoContent extends StatelessWidget {
     this.artwork,
     this.artworkGap = 11,
     this.desktopTypography = false,
+    this.titleOverride,
   });
 
   @override
@@ -547,15 +510,20 @@ class _InfoContent extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          song!.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 14,
-            height: desktopTypography ? 1.35 : null,
-            fontWeight: desktopTypography ? FontWeight.w600 : FontWeight.w700,
-            color: scheme.onSurface,
+        ValueListenableBuilder<bool>(
+          valueListenable: MiniPlayerInfoSettings.showLyricsInSubtitle,
+          builder: (context, showLyrics, _) => Text(
+            showLyrics ? (titleOverride ?? song!.title) : song!.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              height: desktopTypography ? 1.35 : null,
+              fontWeight: desktopTypography
+                  ? FontWeight.w600
+                  : FontWeight.w700,
+              color: scheme.onSurface,
+            ),
           ),
         ),
         SizedBox(height: desktopTypography ? 3 : 2),
@@ -606,6 +574,7 @@ class _SwipeableInfo extends StatefulWidget {
   final Widget? artwork;
   final double artworkGap;
   final bool desktopTypography;
+  final String? titleOverride;
 
   const _SwipeableInfo({
     required this.song,
@@ -614,6 +583,7 @@ class _SwipeableInfo extends StatefulWidget {
     this.artwork,
     this.artworkGap = 11,
     this.desktopTypography = false,
+    this.titleOverride,
   });
 
   @override
@@ -707,9 +677,14 @@ class _SwipeableInfoState extends State<_SwipeableInfo>
     );
 
     return ClipRect(
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTap: widget.onOpenPlayer,
+      child: TvFocusable(
+        enabled: AppLayoutSettings.tvMode.value && widget.onOpenPlayer != null,
+        allowDescendants: true,
+        borderRadius: BorderRadius.circular(18),
+        onActivate: widget.onOpenPlayer,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: widget.onOpenPlayer,
         onHorizontalDragUpdate: (details) {
           if (!hasSong) return;
           setState(() {
@@ -829,6 +804,8 @@ class _SwipeableInfoState extends State<_SwipeableInfo>
             artwork: widget.artwork,
             artworkGap: widget.artworkGap,
             desktopTypography: widget.desktopTypography,
+            titleOverride: widget.titleOverride,
+          ),
           ),
         ),
       ),
@@ -1075,6 +1052,182 @@ class MiniPlayerQueueButton extends StatelessWidget {
         constraints: const BoxConstraints(),
         onPressed: onPressed,
       ),
+    );
+  }
+}
+
+
+/// 迷你播放器上滑展开的交互式全屏抽屉。
+/// 页面位置直接绑定拖动进度，松手后吸附展开或回弹，不使用普通路由转场。
+class MiniPlayerDragDrawer extends StatefulWidget {
+  final bool enabled;
+  final Widget child;
+  final WidgetBuilder? pageBuilder;
+
+  const MiniPlayerDragDrawer({
+    required this.enabled,
+    required this.child,
+    this.pageBuilder,
+  });
+
+  @override
+  State<MiniPlayerDragDrawer> createState() => MiniPlayerDragDrawerState();
+}
+
+class MiniPlayerDragDrawerState extends State<MiniPlayerDragDrawer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  OverlayEntry? _entry;
+  double _dragStartProgress = 0;
+  double _dragOffset = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      value: 0,
+      duration: const Duration(milliseconds: 260),
+      reverseDuration: const Duration(milliseconds: 220),
+    );
+    _controller.addStatusListener(_handleStatus);
+  }
+
+  void _handleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed) _removeOverlay();
+  }
+
+  void _insertOverlay() {
+    if (_entry != null || !widget.enabled) return;
+    _entry = OverlayEntry(
+      builder: (overlayContext) {
+        final height = MediaQuery.sizeOf(overlayContext).height;
+        return AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final progress = _controller.value.clamp(0.0, 1.0);
+            return Positioned.fill(
+              child: Transform.translate(
+                offset: Offset(0, height * (1 - progress)),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.vertical(
+                    top: Radius.circular(24 * (1 - progress)),
+                  ),
+                  child: Material(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onVerticalDragStart: (_) {
+                        _controller.stop();
+                        _dragStartProgress = _controller.value;
+                      },
+                      onVerticalDragUpdate: (details) {
+                        final next = _dragStartProgress -
+                            details.delta.dy / height;
+                        _controller.value = next.clamp(0.0, 1.0);
+                      },
+                      onVerticalDragEnd: (details) {
+                        final velocity = details.primaryVelocity ?? 0;
+                        if (velocity > 650 || _controller.value < 0.78) {
+                          _closeDrawer();
+                        } else {
+                          _controller.animateTo(
+                            1,
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                          );
+                        }
+                      },
+                      child: widget.pageBuilder?.call(context) ??
+                          PlayerPage(onClose: _closeDrawer),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    Overlay.of(context, rootOverlay: true).insert(_entry!);
+  }
+
+  void _removeOverlay() {
+    _entry?.remove();
+    _entry?.dispose();
+    _entry = null;
+  }
+
+  void _closeDrawer() {
+    if (_entry == null) return;
+    _controller.animateBack(
+      0,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInCubic,
+    );
+  }
+
+  void _handleDragStart(DragStartDetails details) {
+    if (!widget.enabled) return;
+    _controller.stop();
+    _dragStartProgress = _controller.value;
+    _dragOffset = 0;
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    if (!widget.enabled) return;
+    // A downward gesture on the collapsed mini player must not create the
+    // player overlay. Wait until the gesture actually moves upward.
+    if (_entry == null) {
+      if (details.delta.dy >= 0) return;
+      _insertOverlay();
+      if (_entry == null) return;
+      _controller.stop();
+      _dragStartProgress = 0;
+      _dragOffset = details.delta.dy;
+    } else {
+      _dragOffset += details.delta.dy;
+    }
+    final height = MediaQuery.sizeOf(context).height;
+    _controller.value =
+        (_dragStartProgress - _dragOffset / height).clamp(0.0, 1.0);
+  }
+
+  void _handleDragEnd(DragEndDetails details) {
+    if (!widget.enabled || _entry == null) return;
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity < -500 || _controller.value > 0.18) {
+      _controller.animateTo(
+        1,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _closeDrawer();
+    }
+  }
+
+  void _handleDragCancel() {
+    if (_entry != null) _closeDrawer();
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleStatus);
+    _removeOverlay();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onVerticalDragStart: _handleDragStart,
+      onVerticalDragUpdate: _handleDragUpdate,
+      onVerticalDragEnd: _handleDragEnd,
+      onVerticalDragCancel: _handleDragCancel,
+      child: widget.child,
     );
   }
 }

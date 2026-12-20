@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 
 import '../../app/state/settings_state.dart';
 import '../../app/tv/tv_layout.dart';
 import '../../app/utils/background_image_picker.dart';
 import '../../components/index.dart';
+import '../../components/focus/tv_focusable.dart';
 import '../../components/player/mini_player/desktop_mini_player_style_picker.dart';
-import '../../components/layout/bottom_island/bottom_island_style_picker.dart';
 
 class AppAppearanceSettingsPage extends StatefulWidget {
   const AppAppearanceSettingsPage({super.key});
@@ -23,8 +24,6 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
     AppLayoutSettings.ensureLoaded();
     AppThemeSettings.ensureLoaded();
     AppBackgroundSettings.ensureLoaded();
-    AppGlassSettings.ensureLoaded();
-    BottomIslandSettings.ensureLoaded();
     DesktopMiniPlayerSettings.ensureLoaded();
   }
 
@@ -61,10 +60,14 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
         ? scheme.primary.withAlpha(31)
         : Colors.transparent;
     return Expanded(
-      child: InkWell(
+      child: TvFocusable(
+        enabled: AppLayoutSettings.tvMode.value,
         borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Container(
+        onActivate: onTap,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
             color: background,
@@ -81,7 +84,8 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _modeRow(
@@ -144,11 +148,15 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
     required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
+    return TvFocusable(
+      enabled: AppLayoutSettings.tvMode.value,
       borderRadius: BorderRadius.circular(14),
-      child: Container(
-        width: 44,
+      onActivate: onTap,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          width: 44,
         height: 44,
         decoration: BoxDecoration(
           color: scheme.surface,
@@ -159,6 +167,7 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
           ),
         ),
         child: Center(child: child),
+        ),
       ),
     );
   }
@@ -277,7 +286,7 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
                             const SizedBox(height: 10),
                             Text(
                               style == AppNavigationStyle.bottomBar
-                                  ? '常用入口固定在底部，入口数量随底部播放器样式调整'
+                                  ? '常用入口固定在底部，正在播放的歌曲悬浮在入口上方'
                                   : '保留当前从左侧菜单访问各页面的方式',
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
@@ -295,7 +304,6 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
               );
             },
           ),
-          const BottomIslandStylePicker(),
           const DesktopMiniPlayerStylePicker(),
           const SizedBox(height: 16),
           AppSettingSection(
@@ -325,6 +333,22 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
                     value: enabled,
                     onChanged: (value) {
                       AppLayoutSettings.setForceTvMode(value);
+                    },
+                  );
+                },
+              ),
+              // 流畅模式：低内存 Android 自动开启，关闭模糊/流光等重渲染效果。
+              ValueListenableBuilder<bool>(
+                valueListenable: AppPerformanceSettings.streamlinedMode,
+                builder: (context, enabled, _) {
+                  return AppSettingSwitchTile(
+                    title: '流畅模式',
+                    subtitle:
+                        '${AppPerformanceSettings.statusLabel}。'
+                        '关闭高斯模糊、背景模糊与动态流光，适合低配设备',
+                    value: enabled,
+                    onChanged: (value) {
+                      AppPerformanceSettings.setStreamlinedMode(value);
                     },
                   );
                 },
@@ -607,115 +631,6 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
                   );
                 },
               ),
-              // 液体玻璃：与「高斯模糊」互斥。开启时各界面使用液体玻璃材质
-              // （iOS 26 风格 shader 毛玻璃/高光/折射）并自动关闭高斯模糊；
-              // 关闭后回退为下方「高斯模糊/模糊强度」控制的 BackdropFilter 方案。
-              // TV 模式恒不生效（见 AppGlassSettings.effectiveEnabled）。
-              ValueListenableBuilder<bool>(
-                valueListenable: AppGlassSettings.liquidGlassEnabled,
-                builder: (context, glassEnabled, _) {
-                  return AppSettingSwitchTile(
-                    title: '液体玻璃',
-                    subtitle: glassEnabled
-                        ? '导航栏、面板、控件等使用液体玻璃材质，可调节下方模糊强度与厚度'
-                        : '关闭后回退为原有的高斯模糊/实色面板',
-                    value: glassEnabled,
-                    onChanged: (value) {
-                      AppGlassSettings.setLiquidGlassEnabled(value);
-                    },
-                  );
-                },
-              ),
-              // 玻璃参数：仅液体玻璃开启时显示，调节即时生效。
-              ValueListenableBuilder<bool>(
-                valueListenable: AppGlassSettings.liquidGlassEnabled,
-                builder: (context, glassEnabled, _) {
-                  if (!glassEnabled) return const SizedBox.shrink();
-                  return Column(
-                    children: [
-                      const SizedBox(height: 8),
-                      ValueListenableBuilder<double>(
-                        valueListenable: AppGlassSettings.glassBlurStrength,
-                        builder: (context, value, _) {
-                          return AppSettingSlider(
-                            title: '玻璃模糊强度',
-                            description: '0 = 无模糊，16 = 最强模糊',
-                            value: value,
-                            min: 0,
-                            max: 16,
-                            divisions: 16,
-                            valueText: value == 0
-                                ? '关闭'
-                                : value.toStringAsFixed(0),
-                            onChanged: (next) {
-                              AppGlassSettings.setGlassBlur(next);
-                            },
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 4),
-                      ValueListenableBuilder<double>(
-                        valueListenable: AppGlassSettings.glassThickness,
-                        builder: (context, value, _) {
-                          return AppSettingSlider(
-                            title: '玻璃厚度',
-                            description: '影响折射强度与边缘高光',
-                            value: value,
-                            min: 0,
-                            max: 30,
-                            divisions: 30,
-                            valueText: value.toStringAsFixed(0),
-                            onChanged: (next) {
-                              AppGlassSettings.setGlassThickness(next);
-                            },
-                          );
-                        },
-                      ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 8),
-              ValueListenableBuilder<bool>(
-                valueListenable: AppBackgroundSettings.panelBlurEnabled,
-                builder: (context, blurEnabled, _) {
-                  return AppSettingSwitchTile(
-                    title: '高斯模糊',
-                    subtitle: blurEnabled
-                        ? '面板、底部音乐条等使用毛玻璃效果（会关闭液体玻璃）'
-                        : '关闭后所有高斯模糊渲染',
-                    value: blurEnabled,
-                    onChanged: (value) {
-                      AppBackgroundSettings.setPanelBlurEnabled(value);
-                    },
-                  );
-                },
-              ),
-              ValueListenableBuilder<bool>(
-                valueListenable: AppBackgroundSettings.panelBlurEnabled,
-                builder: (context, blurEnabled, _) {
-                  // 关闭「高斯模糊」→ 隐藏下方「模糊强度」滑块（避免显示无效的
-                  // 「已关闭」控件，对齐转码设置页的联动隐藏逻辑）。
-                  if (!blurEnabled) return const SizedBox.shrink();
-                  return ValueListenableBuilder<double>(
-                    valueListenable: AppBackgroundSettings.panelBlurStrength,
-                    builder: (context, value, _) {
-                      return AppSettingSlider(
-                        title: '模糊强度',
-                        description: '0 = 无模糊，32 = 最强模糊',
-                        value: value,
-                        min: 0,
-                        max: 32,
-                        divisions: 32,
-                        valueText: value == 0 ? '关闭' : value.toStringAsFixed(0),
-                        onChanged: (next) {
-                          AppBackgroundSettings.setPanelBlur(next);
-                        },
-                      );
-                    },
-                  );
-                },
-              ),
               const SizedBox(height: 8),
               ValueListenableBuilder<bool>(
                 valueListenable: AppBackgroundSettings.pageGlowEnabled,
@@ -804,7 +719,7 @@ class _ThemeColorPickerDialogState extends State<_ThemeColorPickerDialog> {
               LayoutBuilder(
                 builder: (context, constraints) {
                   final size = constraints.maxWidth;
-                  return GestureDetector(
+                  final picker = GestureDetector(
                     onPanDown: (details) =>
                         _updateSaturationValue(details.localPosition, size),
                     onPanUpdate: (details) =>
@@ -841,6 +756,38 @@ class _ThemeColorPickerDialogState extends State<_ThemeColorPickerDialog> {
                         ),
                       ],
                     ),
+                  );
+                  return TvFocusable(
+                    enabled: AppLayoutSettings.tvMode.value,
+                    borderRadius: BorderRadius.circular(8),
+                    onActivate: () {},
+                    onDirectionalKey: (key) {
+                      setState(() {
+                        _hsv = _hsv
+                            .withSaturation(
+                              (_hsv.saturation +
+                                      (key == LogicalKeyboardKey.arrowRight
+                                          ? 0.02
+                                          : key == LogicalKeyboardKey.arrowLeft
+                                              ? -0.02
+                                              : 0))
+                                  .clamp(0.0, 1.0)
+                                  .toDouble(),
+                            )
+                            .withValue(
+                              (_hsv.value +
+                                      (key == LogicalKeyboardKey.arrowUp
+                                          ? 0.02
+                                          : key == LogicalKeyboardKey.arrowDown
+                                              ? -0.02
+                                              : 0))
+                                  .clamp(0.0, 1.0)
+                                  .toDouble(),
+                            );
+                      });
+                      return true;
+                    },
+                    child: picker,
                   );
                 },
               ),
@@ -927,7 +874,7 @@ class _RainbowHueSliderState extends State<_RainbowHueSlider> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        return GestureDetector(
+        final slider = GestureDetector(
           behavior: HitTestBehavior.translucent,
           onPanDown: (details) => _updateValue(details.localPosition.dx, width),
           onPanUpdate: (details) =>
@@ -976,6 +923,22 @@ class _RainbowHueSliderState extends State<_RainbowHueSlider> {
               ],
             ),
           ),
+        );
+        return TvFocusable(
+          enabled: AppLayoutSettings.tvMode.value,
+          borderRadius: BorderRadius.circular(8),
+          onActivate: () {},
+          onDirectionalKey: (key) {
+            final delta = key == LogicalKeyboardKey.arrowRight
+                ? 3.0
+                : key == LogicalKeyboardKey.arrowLeft
+                    ? -3.0
+                    : 0.0;
+            if (delta == 0) return false;
+            _updateValue((displayValue + delta) / 360 * width, width);
+            return true;
+          },
+          child: slider,
         );
       },
     );

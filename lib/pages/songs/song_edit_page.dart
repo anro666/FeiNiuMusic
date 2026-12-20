@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:image_cropper/image_cropper.dart';
@@ -21,8 +22,10 @@ import '../../app/services/song_match/song_match_scorer.dart';
 import '../../app/services/song_match/song_match_service.dart';
 import '../../app/state/settings_lyric_companion.dart';
 import '../../app/state/song_state.dart';
+import '../../app/state/settings_layout_state.dart';
 import '../../app/router/app_router.dart';
 import '../../components/index.dart';
+import '../../components/focus/tv_focusable.dart';
 
 /// 歌曲信息编辑页。
 ///
@@ -143,9 +146,13 @@ class _SongEditPageState extends State<SongEditPage> {
       final data = await _api.trackMetadata(widget.song.id);
       if (!mounted) return;
       if (data != null) {
-        final track = FeiNiuTrack.fromJson(data['track'] as Map<String, dynamic>? ?? {});
+        final track = FeiNiuTrack.fromJson(
+          data['track'] as Map<String, dynamic>? ?? {},
+        );
         final audioSpec = data['audioSpec'] != null
-            ? FeiNiuAudioSpec.fromJson(data['audioSpec'] as Map<String, dynamic>)
+            ? FeiNiuAudioSpec.fromJson(
+                data['audioSpec'] as Map<String, dynamic>,
+              )
             : null;
         _track = track;
         _audioSpec = audioSpec;
@@ -157,8 +164,10 @@ class _SongEditPageState extends State<SongEditPage> {
         if (albumName.isNotEmpty && albumName != '未知专辑') {
           _albumController.text = albumName;
         }
-        if (track.trackNo != null) _trackNoController.text = track.trackNo.toString();
-        if (track.discNo != null) _discNoController.text = track.discNo.toString();
+        if (track.trackNo != null)
+          _trackNoController.text = track.trackNo.toString();
+        if (track.discNo != null)
+          _discNoController.text = track.discNo.toString();
       }
     } catch (e) {
       debugPrint('[SongEditPage] load metadata error: $e');
@@ -301,10 +310,7 @@ class _SongEditPageState extends State<SongEditPage> {
         context: context,
         backgroundColor: Colors.transparent,
         isScrollControlled: true,
-        builder: (_) => CoverSearchSheet(
-          candidates: covers,
-          keyword: keyword,
-        ),
+        builder: (_) => CoverSearchSheet(candidates: covers, keyword: keyword),
       );
       if (selected == null || !mounted) return;
 
@@ -359,7 +365,9 @@ class _SongEditPageState extends State<SongEditPage> {
         // 转码失败用原字节（PNG/JPEG 也能直接用）
       }
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/cover_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      final file = File(
+        '${dir.path}/cover_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
       await file.writeAsBytes(out);
       return file.path;
     } catch (e) {
@@ -427,8 +435,8 @@ class _SongEditPageState extends State<SongEditPage> {
         builder: (_) => _MatchCandidateSheet(
           grouped: grouped,
           keyword: keyword,
-          onSearch: (kw, page) async =>
-              (await SongMatchService.instance.searchCandidates(kw, page: page)),
+          onSearch: (kw, page) async => (await SongMatchService.instance
+              .searchCandidates(kw, page: page)),
         ),
       );
       if (selected == null || !mounted) return;
@@ -440,10 +448,14 @@ class _SongEditPageState extends State<SongEditPage> {
       String? prefetchedLyrics;
       bool companionConnected = false;
       if (LyricCompanionSettings.enabled.value) {
-        companionConnected =
-            await LyricCompanionService.instance.checkConnected();
-        final kwTitle = selected.title.isNotEmpty ? selected.title : _titleController.text.trim();
-        final kwArtist = selected.artist.isNotEmpty ? selected.artist : _artists.map((a) => a.name).join(' ');
+        companionConnected = await LyricCompanionService.instance
+            .checkConnected();
+        final kwTitle = selected.title.isNotEmpty
+            ? selected.title
+            : _titleController.text.trim();
+        final kwArtist = selected.artist.isNotEmpty
+            ? selected.artist
+            : _artists.map((a) => a.name).join(' ');
         prefetchedLyrics = await SongMatchService.instance.fetchLyrics(
           title: kwTitle,
           artist: kwArtist,
@@ -467,8 +479,12 @@ class _SongEditPageState extends State<SongEditPage> {
           currentArtist: _artists.map((a) => a.name).join(' / '),
           currentAlbum: _albumController.text.trim(),
           currentYear: _yearController.text.trim(),
-          currentCoverUrl: _displayCoverId != null && _displayCoverId!.isNotEmpty
-              ? _api.coverUrl(_displayCoverId!, size: FeiNiuApiClient.coverRequestSize)
+          currentCoverUrl:
+              _displayCoverId != null && _displayCoverId!.isNotEmpty
+              ? _api.coverUrl(
+                  _displayCoverId!,
+                  size: FeiNiuApiClient.coverRequestSize,
+                )
               : null,
           currentLyrics: _lyricsController.text,
           currentTrackNo: _trackNoController.text.trim(),
@@ -479,8 +495,10 @@ class _SongEditPageState extends State<SongEditPage> {
       );
       if (fields == null || !mounted) return;
 
-      final patch = await SongMatchService.instance
-          .buildPatch(selected, downloadCover: fields.contains(MatchField.cover));
+      final patch = await SongMatchService.instance.buildPatch(
+        selected,
+        downloadCover: fields.contains(MatchField.cover),
+      );
       if (!mounted) return;
 
       // 回填表单（仅勾选字段）
@@ -506,8 +524,9 @@ class _SongEditPageState extends State<SongEditPage> {
 
       // 解析歌手 → FeiNiuArtist（仅勾选歌手字段且匹配到才应用）
       if (fields.contains(MatchField.artist) && patch.artist.isNotEmpty) {
-        final resolved =
-            await SongMatchService.instance.resolveArtists(patch.artist);
+        final resolved = await SongMatchService.instance.resolveArtists(
+          patch.artist,
+        );
         if (mounted && resolved.isNotEmpty) {
           setState(() => _artists = resolved);
         }
@@ -570,8 +589,20 @@ class _SongEditPageState extends State<SongEditPage> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     setState(() => _saving = true);
+    var saveStage = 'prepare';
+    final guid = widget.song.id;
+    final virtualTrack =
+        guid.startsWith('online:') || guid.startsWith('local:file:');
+    final saveTimer = Stopwatch()..start();
+    if (kDebugMode) {
+      debugPrint(
+        '[SongEdit] save start guid=$guid virtual=$virtualTrack '
+        'coverChanged=${_pendingCoverPath != null || _matchedCoverPreviewPath != null}',
+      );
+    }
     try {
       // 换图了 → 先上传拿新 coverId；未换图 → 保留原 coverId
+      saveStage = 'uploadCover /music/api/v1/static/cover/track';
       String? newCoverId;
       if (_pendingCoverPath != null) {
         final bytes = await File(_pendingCoverPath!).readAsBytes();
@@ -587,11 +618,13 @@ class _SongEditPageState extends State<SongEditPage> {
 
       // 专辑：解析 album 名 → guid（匹配不到且服务端增强可用时自动新建），
       // 避免服务端按字符串隐式新建出重复专辑。
+      saveStage = 'resolveAlbum';
       String? albumGuid;
       final albumText = _albumController.text.trim();
       if (albumText.isNotEmpty) {
-        albumGuid =
-            (await SongMatchService.instance.resolveAlbum(albumText))?.guid;
+        albumGuid = (await SongMatchService.instance.resolveAlbum(
+          albumText,
+        ))?.guid;
       }
 
       final body = <String, dynamic>{
@@ -604,28 +637,37 @@ class _SongEditPageState extends State<SongEditPage> {
         'year': int.tryParse(_yearController.text.trim()),
         'trackNo': int.tryParse(_trackNoController.text.trim()),
         'discNo': int.tryParse(_discNoController.text.trim()),
-        if (coverId != null && coverId.isNotEmpty)
-          'coverId': coverId,
+        if (coverId != null && coverId.isNotEmpty) 'coverId': coverId,
         if (coverId != null && coverId.isNotEmpty)
           'coverGUID': FeiNiuApiClient.deriveCoverGuid(coverId),
       };
 
+      saveStage = 'updateMetadata /music/api/v1/track/metadata';
+      if (kDebugMode) {
+        debugPrint(
+          '[SongEdit] submit guid=$guid coverId=$coverId '
+          'coverGUID=${body['coverGUID']}',
+        );
+      }
       await _api.updateTrackMetadata(body);
 
       // 歌词修改过且可编辑（增强开启 + 连接）则随保存统一写入（未修改跳过）。
       if (_lyricsDirty && _canEditLyrics) {
+        saveStage = 'saveLyrics';
         await _saveLyrics();
       }
 
       // 构造更新后的 SongEntity 返回
       final artistJson = jsonEncode(
         _artists
-            .map((a) => {
-                  'guid': a.guid,
-                  'name': a.name,
-                  if (a.coverId != null && a.coverId!.isNotEmpty)
-                    'coverId': a.coverId,
-                })
+            .map(
+              (a) => {
+                'guid': a.guid,
+                'name': a.name,
+                if (a.coverId != null && a.coverId!.isNotEmpty)
+                  'coverId': a.coverId,
+              },
+            )
             .toList(),
       );
       final originalAlbumGuid = widget.song.albumGuid;
@@ -645,9 +687,29 @@ class _SongEditPageState extends State<SongEditPage> {
       );
 
       if (!mounted) return;
+      if (kDebugMode) {
+        debugPrint(
+          '[SongEdit] save success guid=$guid elapsedMs=${saveTimer.elapsedMilliseconds}',
+        );
+      }
       AppToast.show(context, '已保存');
       Navigator.of(context).pop(updated);
-    } catch (e) {
+    } catch (e, stack) {
+      if (kDebugMode) {
+        debugPrint(
+          '[SongEdit] save failed guid=$guid virtual=$virtualTrack '
+          'stage=$saveStage elapsedMs=${saveTimer.elapsedMilliseconds} error=$e',
+        );
+        if (e is DioException) {
+          final responseData = e.response?.data;
+          debugPrint(
+            '[SongEdit] http=${e.response?.statusCode} type=${e.type} '
+            'code=${responseData is Map ? responseData['code'] : null} '
+            'msg=${responseData is Map ? responseData['msg'] : null}',
+          );
+        }
+        debugPrintStack(stackTrace: stack);
+      }
       debugPrint('[SongEditPage] save error: $e');
       if (mounted) {
         AppToast.show(context, '保存失败：$e', type: ToastType.error);
@@ -714,7 +776,9 @@ class _SongEditPageState extends State<SongEditPage> {
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 )
                               : const Icon(Icons.check_rounded),
                           label: Text(_saving ? '保存中…' : '保存'),
@@ -776,9 +840,7 @@ class _SongEditPageState extends State<SongEditPage> {
         color: theme.cardColor,
         borderRadius: BorderRadius.circular(20),
       ),
-      child: Center(
-        child: _buildCover(theme),
-      ),
+      child: Center(child: _buildCover(theme)),
     );
   }
 
@@ -822,6 +884,9 @@ class _SongEditPageState extends State<SongEditPage> {
         width: _coverSize,
         height: _coverSize,
         fit: BoxFit.cover,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
+        useOldImageOnUrlChange: true,
         placeholder: (_, _) => _coverPlaceholder(theme),
         errorWidget: (_, _, _) => _coverPlaceholder(theme),
       );
@@ -1010,9 +1075,9 @@ class _SongEditPageState extends State<SongEditPage> {
         children: [
           Text(
             '编辑信息',
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 12),
           // 「匹配歌曲信息」依赖数据源插件（原生 QuickJS），非 Android 隐藏。
@@ -1059,8 +1124,9 @@ class _SongEditPageState extends State<SongEditPage> {
             icon: Icons.category_outlined,
             chips: _genres.map((g) => g.name).toList(),
             onAdd: _showGenrePicker,
-            onRemove:
-                _genres.isEmpty ? null : () => setState(() => _genres = []),
+            onRemove: _genres.isEmpty
+                ? null
+                : () => setState(() => _genres = []),
           ),
           const SizedBox(height: 14),
           _buildTextField(
@@ -1109,6 +1175,12 @@ class _SongEditPageState extends State<SongEditPage> {
                 ),
               ),
               const Spacer(),
+              if (_canEditLyrics)
+                TextButton.icon(
+                  onPressed: _lyricsLoading || _lyricsSaving ? null : _importLyrics,
+                  icon: const Icon(Icons.file_open_outlined, size: 18),
+                  label: const Text('导入 LRC'),
+                ),
               if (!LyricCompanionSettings.enabled.value)
                 Text(
                   '未启用服务端增强',
@@ -1196,13 +1268,63 @@ class _SongEditPageState extends State<SongEditPage> {
     Navigator.of(context).pushNamed(AppRoutes.metadataMatchSettings);
   }
 
+  /// 从本地导入 LRC 歌词，填入编辑框后由页面主保存按钮统一写入。
+  Future<void> _importLyrics() async {
+    if (!_canEditLyrics || _lyricsLoading || _lyricsSaving) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['lrc'],
+        allowMultiple: false,
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty || !mounted) return;
+
+      final file = result.files.single;
+      final bytes = file.bytes ??
+          (file.path != null ? await File(file.path!).readAsBytes() : null);
+      if (bytes == null || bytes.isEmpty) {
+        AppToast.show(context, '无法读取所选 LRC 文件', type: ToastType.error);
+        return;
+      }
+
+      // LRC 通常为 UTF-8；移除 UTF-8 BOM，保留原始时间标签及换行。
+      var content = utf8.decode(bytes, allowMalformed: false);
+      if (content.startsWith('\uFEFF')) {
+        content = content.substring(1);
+      }
+      content = content.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim();
+      if (content.isEmpty ||
+          !RegExp(r'\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]').hasMatch(content)) {
+        AppToast.show(context, '文件内容不是有效的 LRC 歌词', type: ToastType.error);
+        return;
+      }
+
+      setState(() {
+        _lyricsController.text = content;
+        _lyricsDirty = true;
+      });
+      AppToast.show(context, '已导入 ' + file.name + '，点击保存后生效');
+    } on FormatException {
+      if (mounted) {
+        AppToast.show(context, 'LRC 文件编码不受支持，请使用 UTF-8 编码', type: ToastType.error);
+      }
+    } catch (e) {
+      debugPrint('[SongEditPage] import lyrics error: $e');
+      if (mounted) {
+        AppToast.show(context, '导入歌词失败：$e', type: ToastType.error);
+      }
+    }
+  }
+
   /// 从 FnMusicEnhance 读取当前歌词。
   Future<void> _loadLyrics() async {
     if (_lyricsLoading) return;
     setState(() => _lyricsLoading = true);
     try {
-      final content =
-          await LyricCompanionService.instance.getLyrics(widget.song.id);
+      final content = await LyricCompanionService.instance.getLyrics(
+        widget.song.id,
+      );
       if (!mounted) return;
       setState(() {
         _lyricsController.text = content;
@@ -1228,8 +1350,10 @@ class _SongEditPageState extends State<SongEditPage> {
     if (_lyricsSaving || _lyricsLoading || !_lyricsDirty) return;
     setState(() => _lyricsSaving = true);
     try {
-      await LyricCompanionService.instance
-          .saveLyrics(widget.song.id, _lyricsController.text);
+      await LyricCompanionService.instance.saveLyrics(
+        widget.song.id,
+        _lyricsController.text,
+      );
       if (!mounted) return;
       _lyricsDirty = false;
     } catch (e) {
@@ -1277,7 +1401,11 @@ class _SongEditPageState extends State<SongEditPage> {
       children: [
         Row(
           children: [
-            Icon(Icons.person_outline, size: 20, color: theme.colorScheme.primary),
+            Icon(
+              Icons.person_outline,
+              size: 20,
+              color: theme.colorScheme.primary,
+            ),
             const SizedBox(width: 8),
             Text(
               '歌手',
@@ -1295,8 +1423,7 @@ class _SongEditPageState extends State<SongEditPage> {
           runSpacing: 14,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            for (final artist in _artists)
-              _buildArtistItem(theme, artist),
+            for (final artist in _artists) _buildArtistItem(theme, artist),
             InkWell(
               onTap: _showArtistPicker,
               borderRadius: BorderRadius.circular(12),
@@ -1332,6 +1459,7 @@ class _SongEditPageState extends State<SongEditPage> {
           children: [
             _ArtistAvatarWidget(
               coverId: artist.coverId,
+              updatedAt: artist.updatedAt,
               name: artist.name,
               size: 56,
             ),
@@ -1354,29 +1482,41 @@ class _SongEditPageState extends State<SongEditPage> {
         Positioned(
           top: -3,
           right: -3,
-          child: GestureDetector(
-            onTap: () {
+          child: TvFocusable(
+            enabled: AppLayoutSettings.tvMode.value,
+            borderRadius: BorderRadius.circular(12),
+            onActivate: () {
               setState(() {
                 _artists = _artists
                     .where((a) => a.guid != artist.guid)
                     .toList();
               });
             },
-            child: Container(
+            child: GestureDetector(
+              onTap: () {
+                setState(() {
+                  _artists = _artists
+                      .where((a) => a.guid != artist.guid)
+                      .toList();
+                });
+              },
+              child: Container(
               width: 18,
               height: 18,
               decoration: BoxDecoration(
                 color: theme.colorScheme.surfaceContainerHighest,
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: theme.colorScheme.onSurfaceVariant
-                      .withValues(alpha: 0.4),
+                  color: theme.colorScheme.onSurfaceVariant.withValues(
+                    alpha: 0.4,
+                  ),
                 ),
               ),
               child: Icon(
                 Icons.close_rounded,
                 size: 12,
                 color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),
@@ -1574,9 +1714,7 @@ class _ArtistPickerSheetState extends State<_ArtistPickerSheet> {
     final filtered = _query.isEmpty
         ? _all
         : _all
-              .where(
-                (a) => a.name.toLowerCase().contains(_query.toLowerCase()),
-              )
+              .where((a) => a.name.toLowerCase().contains(_query.toLowerCase()))
               .toList();
 
     return Container(
@@ -1661,6 +1799,7 @@ class _ArtistPickerSheetState extends State<_ArtistPickerSheet> {
                       return ListTile(
                         leading: _ArtistAvatarWidget(
                           coverId: artist.coverId,
+                          updatedAt: artist.updatedAt,
                           name: artist.name,
                           size: 40,
                         ),
@@ -1713,11 +1852,13 @@ class _ArtistPickerSheetState extends State<_ArtistPickerSheet> {
 /// 歌手头像：有 coverId 显示图片，否则首字母圆形占位。
 class _ArtistAvatarWidget extends StatelessWidget {
   final String? coverId;
+  final int? updatedAt;
   final String name;
   final double size;
 
   const _ArtistAvatarWidget({
     required this.coverId,
+    this.updatedAt,
     required this.name,
     required this.size,
   });
@@ -1727,15 +1868,24 @@ class _ArtistAvatarWidget extends StatelessWidget {
     final radius = size / 2;
     final initial = name.isNotEmpty ? name.characters.first : '?';
     if (coverId != null && coverId!.isNotEmpty) {
-      final coverUrl = FeiNiuApiClient.instance.coverUrl(coverId!, size: FeiNiuApiClient.coverRequestSize);
-      // 有封面时不叠加名字首字，仅显示头像图片。
-      return CircleAvatar(
-        radius: radius,
-        backgroundImage: CachedNetworkImageProvider(
-          coverUrl,
-          headers: FeiNiuApiClient.imageAuthHeaders(),
+      final coverUrl = FeiNiuApiClient.instance.coverUrl(
+        coverId!,
+        size: FeiNiuApiClient.coverRequestSize,
+        updatedAt: updatedAt,
+      );
+      return ClipOval(
+        child: CachedNetworkImage(
+          imageUrl: coverUrl,
+          httpHeaders: FeiNiuApiClient.imageAuthHeaders(),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          fadeInDuration: Duration.zero,
+          fadeOutDuration: Duration.zero,
+          useOldImageOnUrlChange: true,
+          placeholder: (_, _) => CircleAvatar(radius: radius, child: Text(initial)),
+          errorWidget: (_, _, _) => CircleAvatar(radius: radius, child: Text(initial)),
         ),
-        onBackgroundImageError: (_, _) {},
       );
     }
     return CircleAvatar(radius: radius, child: Text(initial));
@@ -1786,9 +1936,7 @@ class _GenrePickerSheetState extends State<_GenrePickerSheet> {
     final filtered = _query.isEmpty
         ? _all
         : _all
-              .where(
-                (g) => g.name.toLowerCase().contains(_query.toLowerCase()),
-              )
+              .where((g) => g.name.toLowerCase().contains(_query.toLowerCase()))
               .toList();
 
     return Container(
@@ -2009,11 +2157,13 @@ class _MatchCandidateSheetState extends State<_MatchCandidateSheet> {
                 .where((g) => g.pluginId == group.pluginId)
                 .expand((g) => g.results)
                 .toList();
-            merged.add(SourceGroup(
-              pluginId: group.pluginId,
-              pluginName: group.pluginName,
-              results: [...group.results, ...added],
-            ));
+            merged.add(
+              SourceGroup(
+                pluginId: group.pluginId,
+                pluginName: group.pluginName,
+                results: [...group.results, ...added],
+              ),
+            );
           }
           _grouped = GroupedSongResults(groups: merged);
           _page += 1;
@@ -2114,10 +2264,12 @@ class _MatchCandidateSheetState extends State<_MatchCandidateSheet> {
     for (var i = 0; i < _grouped.groups.length; i++) {
       final group = _grouped.groups[i];
       if (group.results.isEmpty) continue;
-      tabs.add(Padding(
-        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-        child: _sourceChip(theme, i + 1, group.pluginName),
-      ));
+      tabs.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+          child: _sourceChip(theme, i + 1, group.pluginName),
+        ),
+      );
     }
     return SizedBox(
       height: 40,
@@ -2152,33 +2304,32 @@ class _MatchCandidateSheetState extends State<_MatchCandidateSheet> {
   }
 
   /// 渲染当前激活 tab 的候选列表。
-  Widget _buildActiveList(
-    ScrollController scrollController,
-    ThemeData theme,
-  ) {
+  Widget _buildActiveList(ScrollController scrollController, ThemeData theme) {
     final rows = <Widget>[];
     for (final candidate in _activeList()) {
       rows.add(_candidateTile(candidate));
     }
     if (_hasMore) {
-      rows.add(Padding(
-        key: const ValueKey('load-more'),
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Center(
-          child: _loadingMore
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Text(
-                  '上拉加载更多',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+      rows.add(
+        Padding(
+          key: const ValueKey('load-more'),
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Center(
+            child: _loadingMore
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(
+                    '上拉加载更多',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
+          ),
         ),
-      ));
+      );
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -2229,11 +2380,17 @@ class _MatchCandidateSheetState extends State<_MatchCandidateSheet> {
         child: Icon(Icons.music_note_rounded, size: 22),
       );
     }
-    return CircleAvatar(
-      radius: 22,
-      backgroundImage: NetworkImage(candidate.picUrl),
-      onBackgroundImageError: (_, _) {},
-      child: const Icon(Icons.music_note_rounded, size: 22),
+    return ClipOval(
+      child: CachedNetworkImage(
+        imageUrl: candidate.picUrl,
+        width: 44,
+        height: 44,
+        fit: BoxFit.cover,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
+        placeholder: (_, _) => const CircleAvatar(radius: 22, child: Icon(Icons.music_note_rounded, size: 22)),
+        errorWidget: (_, _, _) => const CircleAvatar(radius: 22, child: Icon(Icons.music_note_rounded, size: 22)),
+      ),
     );
   }
 }
@@ -2295,12 +2452,15 @@ class _CoverSearchSheetState extends State<CoverSearchSheet> {
                     final candidate = widget.candidates[index];
                     final url = candidate.picUrl;
                     return InkWell(
-                      onTap: url.isEmpty ? null : () => Navigator.of(context).pop(candidate),
+                      onTap: url.isEmpty
+                          ? null
+                          : () => Navigator.of(context).pop(candidate),
                       borderRadius: BorderRadius.circular(12),
                       child: url.isEmpty
                           ? Container(
                               decoration: BoxDecoration(
-                                color: theme.colorScheme.surfaceContainerHighest,
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: const Center(
@@ -2310,23 +2470,30 @@ class _CoverSearchSheetState extends State<CoverSearchSheet> {
                           : CachedNetworkImage(
                               imageUrl: url,
                               fit: BoxFit.cover,
+                              fadeInDuration: Duration.zero,
+                              fadeOutDuration: Duration.zero,
+                              useOldImageOnUrlChange: true,
                               placeholder: (_, _) => Container(
-                                color: theme.colorScheme.surfaceContainerHighest,
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
                               ),
                               errorWidget: (_, _, _) => Container(
-                                color: theme.colorScheme.surfaceContainerHighest,
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
                                 child: const Center(
-                                  child: Icon(Icons.image_not_supported_outlined),
+                                  child: Icon(
+                                    Icons.image_not_supported_outlined,
+                                  ),
                                 ),
                               ),
-                        ),
-                );
-              },
-            ),
+                            ),
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
-    );
+        );
       },
     );
   }
@@ -2429,126 +2596,131 @@ class _MatchApplySheetState extends State<_MatchApplySheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text(
-              '「${c.title}」· ${c.artist}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const Divider(height: 1),
-          // 全选 / 取消全选（仅对候选有数据的字段生效）——按钮放右边
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '全选',
-                    style: theme.textTheme.bodyMedium,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(
+                  '「${c.title}」· ${c.artist}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
-                  Checkbox(
-                    value: _allEnabledSelected,
-                    tristate: true,
-                    onChanged: (v) => _toggleAll(v ?? false),
-                  ),
-                ],
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-            ),
-          ),
-          Flexible(
-            child: ListView(
-              controller: scrollController,
-              shrinkWrap: true,
-              children: [
-                // 封面放最上面：显示候选封面图片 + 勾选
-                _coverTile(context),
-                _fieldTile(
-                  context,
-                  MatchField.title,
-                  '标题',
-                  widget.currentTitle,
-                  c.title,
-                  enabled: c.title.isNotEmpty,
-                ),
-                _fieldTile(
-                  context,
-                  MatchField.artist,
-                  '歌手',
-                  widget.currentArtist,
-                  c.artist,
-                  enabled: c.artist.isNotEmpty,
-                ),
-                _fieldTile(
-                  context,
-                  MatchField.album,
-                  '专辑',
-                  widget.currentAlbum,
-                  c.album,
-                  enabled: c.album.isNotEmpty,
-                ),
-                _fieldTile(
-                  context,
-                  MatchField.year,
-                  '年份',
-                  widget.currentYear,
-                  c.date,
-                  enabled: c.date.isNotEmpty,
-                ),
-                _fieldTile(
-                  context,
-                  MatchField.trackNumber,
-                  '歌曲序号',
-                  widget.currentTrackNo.isEmpty ? '无' : widget.currentTrackNo,
-                  c.trackNumber.isEmpty ? '无序号' : '第 ${c.trackNumber} 首',
-                  enabled: c.trackNumber.isNotEmpty,
-                ),
-                _fieldTile(
-                  context,
-                  MatchField.discNumber,
-                  '光盘序号',
-                  widget.currentDiscNo.isEmpty ? '无' : widget.currentDiscNo,
-                  c.discNumber.isEmpty ? '无碟号' : '碟号 ${c.discNumber}',
-                  enabled: c.discNumber.isNotEmpty,
-                ),
-                if (LyricCompanionSettings.enabled.value)
-                  _fieldTile(
-                    context,
-                    MatchField.lyrics,
-                    '歌词',
-                    widget.currentLyrics.isEmpty ? '无' : '有（${widget.currentLyrics.length} 字符）',
-                    widget.prefetchedLyrics == null || widget.prefetchedLyrics!.isEmpty
-                        ? '未获取到歌词'
-                        : '已匹配（${widget.prefetchedLyrics!.length} 字符）',
-                    enabled: widget.prefetchedLyrics != null &&
-                        widget.prefetchedLyrics!.isNotEmpty,
-                    note: widget.companionConnected ? null : '未连接到增强插件（写入 NAS 不可用）',
+              const Divider(height: 1),
+              // 全选 / 取消全选（仅对候选有数据的字段生效）——按钮放右边
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('全选', style: theme.textTheme.bodyMedium),
+                      Checkbox(
+                        value: _allEnabledSelected,
+                        tristate: true,
+                        onChanged: (v) => _toggleAll(v ?? false),
+                      ),
+                    ],
                   ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: FilledButton(
-                onPressed: _selected.isEmpty
-                    ? null
-                    : () => Navigator.of(context).pop(_selected),
-                child: Text('应用所选 (${_selected.length})'),
+                ),
               ),
-            ),
+              Flexible(
+                child: ListView(
+                  controller: scrollController,
+                  shrinkWrap: true,
+                  children: [
+                    // 封面放最上面：显示候选封面图片 + 勾选
+                    _coverTile(context),
+                    _fieldTile(
+                      context,
+                      MatchField.title,
+                      '标题',
+                      widget.currentTitle,
+                      c.title,
+                      enabled: c.title.isNotEmpty,
+                    ),
+                    _fieldTile(
+                      context,
+                      MatchField.artist,
+                      '歌手',
+                      widget.currentArtist,
+                      c.artist,
+                      enabled: c.artist.isNotEmpty,
+                    ),
+                    _fieldTile(
+                      context,
+                      MatchField.album,
+                      '专辑',
+                      widget.currentAlbum,
+                      c.album,
+                      enabled: c.album.isNotEmpty,
+                    ),
+                    _fieldTile(
+                      context,
+                      MatchField.year,
+                      '年份',
+                      widget.currentYear,
+                      c.date,
+                      enabled: c.date.isNotEmpty,
+                    ),
+                    _fieldTile(
+                      context,
+                      MatchField.trackNumber,
+                      '歌曲序号',
+                      widget.currentTrackNo.isEmpty
+                          ? '无'
+                          : widget.currentTrackNo,
+                      c.trackNumber.isEmpty ? '无序号' : '第 ${c.trackNumber} 首',
+                      enabled: c.trackNumber.isNotEmpty,
+                    ),
+                    _fieldTile(
+                      context,
+                      MatchField.discNumber,
+                      '光盘序号',
+                      widget.currentDiscNo.isEmpty ? '无' : widget.currentDiscNo,
+                      c.discNumber.isEmpty ? '无碟号' : '碟号 ${c.discNumber}',
+                      enabled: c.discNumber.isNotEmpty,
+                    ),
+                    if (LyricCompanionSettings.enabled.value)
+                      _fieldTile(
+                        context,
+                        MatchField.lyrics,
+                        '歌词',
+                        widget.currentLyrics.isEmpty
+                            ? '无'
+                            : '有（${widget.currentLyrics.length} 字符）',
+                        widget.prefetchedLyrics == null ||
+                                widget.prefetchedLyrics!.isEmpty
+                            ? '未获取到歌词'
+                            : '已匹配（${widget.prefetchedLyrics!.length} 字符）',
+                        enabled:
+                            widget.prefetchedLyrics != null &&
+                            widget.prefetchedLyrics!.isNotEmpty,
+                        note: widget.companionConnected
+                            ? null
+                            : '未连接到增强插件（写入 NAS 不可用）',
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton(
+                    onPressed: _selected.isEmpty
+                        ? null
+                        : () => Navigator.of(context).pop(_selected),
+                    child: Text('应用所选 (${_selected.length})'),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
-    );
+        );
       },
     );
   }
@@ -2567,7 +2739,8 @@ class _MatchApplySheetState extends State<_MatchApplySheet> {
     String? note,
   }) {
     final theme = Theme.of(context);
-    final changed = note == null &&
+    final changed =
+        note == null &&
         oldValue.trim() != newValue.trim() &&
         newValue.isNotEmpty;
     return CheckboxListTile(
@@ -2583,8 +2756,9 @@ class _MatchApplySheetState extends State<_MatchApplySheet> {
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
-                decoration:
-                    changed && _selected.contains(field) ? TextDecoration.lineThrough : null,
+                decoration: changed && _selected.contains(field)
+                    ? TextDecoration.lineThrough
+                    : null,
               ),
             ),
           ),
@@ -2654,16 +2828,14 @@ class _MatchApplySheetState extends State<_MatchApplySheet> {
 
     final oldCover = widget.currentCoverUrl;
     final newCover = c.picUrl;
-    final changed = hasCover &&
+    final changed =
+        hasCover &&
         (oldCover == null || oldCover.isEmpty || oldCover != newCover);
 
     return CheckboxListTile(
       value: selected,
       enabled: hasCover,
-      title: Text(
-        '封面',
-        style: theme.textTheme.titleSmall,
-      ),
+      title: Text('封面', style: theme.textTheme.titleSmall),
       // 删除 secondary 小图，改为 subtitle 内「原 → 新」两图对比
       subtitle: Row(
         children: [
@@ -2728,6 +2900,9 @@ class _MatchApplySheetState extends State<_MatchApplySheet> {
                   width: 48,
                   height: 48,
                   fit: BoxFit.cover,
+                  fadeInDuration: Duration.zero,
+                  fadeOutDuration: Duration.zero,
+                  useOldImageOnUrlChange: true,
                   errorWidget: (_, _, _) => Container(
                     width: 48,
                     height: 48,

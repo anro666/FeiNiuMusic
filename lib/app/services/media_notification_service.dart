@@ -19,6 +19,7 @@ import 'car_home_lyrics_service.dart';
 import 'cover_local_cache.dart';
 import 'leapmotor_wheel_keys.dart';
 import 'media_notification_metadata.dart';
+import 'media_session_position.dart';
 import 'player_service.dart';
 
 class MediaNotificationService {
@@ -137,6 +138,8 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   String? _lastSongId;
   bool _isFavorite = false;
   String? _lastQueueKey;
+  List<SongEntity>? _lastQueueSource;
+  Uri? _lastQueueCoverUri;
   List<String> _publishedQueueIds = const <String>[];
   String? _roamQueueAnchorId;
   List<SongEntity>? _stableRoamQueue;
@@ -152,17 +155,16 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   String? _pendingLyricLine;
   static const Duration _lyricPublishDebounce = Duration(milliseconds: 250);
 
-  /// 播放状态心跳：只在「播放中」定时补发一次播放状态，用来校正外推出来的
-  /// 进度。真实值是 [PlaybackState.speed] + `updatePosition`，SystemUI 与
-  /// Android 媒体会话客户端会按 speed 外推，因此不需要跟着播放器 250ms 的
-  /// 快照节奏发事件。
+  /// 播放状态心跳：只在「播放中」定时补发一次播放状态，用来兜底校正外推
+  /// 出来的进度（见 [mediaSessionPositionDrifted] 的常规判定）。暂停/停止
+  /// 立刻停表，待机时完全不发事件。
   Timer? _playbackHeartbeatTimer;
   static const Duration _playbackHeartbeatInterval = Duration(seconds: 10);
 
-  /// 上一次发布播放状态时的进度与时刻，用于识别「用户拖动进度条」这种
-  /// 外推算不出来的跳变。
-  Duration _lastPublishedPosition = Duration.zero;
-  DateTime? _lastStatePublishAt;
+  /// 上一次发布播放状态时的进度与时刻，供 [mediaSessionPositionDrifted]
+  /// 判断「用户拖动进度条」这类外推算不出来的跳变。
+  Duration? _lastSentPosition;
+  DateTime? _lastSentAt;
   bool _supportsCustomActions = true;
   bool _notificationPermissionRequested = false;
 
@@ -1122,6 +1124,14 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   /// 将应用内播放队列发布给系统媒体会话。
   void _syncQueue(PlaybackSnapshot snap) {
     final sessionQueue = _queueForMediaSession(snap);
+    // 快照每 250ms 一次；队列和封面都没变时不再逐首构建 MediaItem，
+    // 长队列（全部歌曲随机播放）下这是后台播放的持续 CPU 开销。
+    if (identical(sessionQueue, _lastQueueSource) &&
+        _cachedCoverUri == _lastQueueCoverUri) {
+      return;
+    }
+    _lastQueueSource = sessionQueue;
+    _lastQueueCoverUri = _cachedCoverUri;
     final items = sessionQueue.map(_itemFromSong).toList();
     // 去重键包含 artUri：封面解析完成后（远程 URL → content://）必须重新
     // 发布队列，否则外部客户端（Android Auto / 妙播）读到的队列条目仍是
@@ -1194,7 +1204,9 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     // 发布键刻意不含 position / bufferedPosition：播放进度每 250ms 都在变，
     // 把它们算进去等于「每秒给车机发 4 次会话事件」。车机会把每一次会话事件
     // 当成一次刷新，重新走一遍入库动画（封面墙收拢、卡片重绘），表现就是
-    // 封面跟着不停闪。进度本身由 speed + updatePosition 外推，不需要事件驱动。
+    // 封面跟着不停闪；SystemUI、HyperOS 媒体卡片、蓝牙、息屏显示同样被高频
+    // 唤醒，熄屏后台播放耗电明显。进度由 updatePosition + speed 外推，
+    // 只在偏离外推值（拖动、卡顿）时补发。
     final stateKey = [
       snap.song?.id ?? '',
       snap.index,
@@ -1212,7 +1224,15 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       _supportsCustomActions,
     ].join('|');
     // 拖动进度条 / 切歌跳转这类跳变外推不出来，必须真发一次状态。
-    final seeked = _isPositionJump(snap);
+    final now = DateTime.now();
+    final seeked = mediaSessionPositionDrifted(
+      sentPosition: _lastSentPosition,
+      sentAt: _lastSentAt,
+      playing: snap.isPlaying,
+      speed: player.speed.value,
+      position: snap.position,
+      now: now,
+    );
     if (stateKey == _lastPlaybackStateKey && !seeked) {
       _refreshPlaybackHeartbeat(snap.isPlaying);
       return;
@@ -1223,22 +1243,9 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _refreshPlaybackHeartbeat(snap.isPlaying);
   }
 
-  /// 当前进度与「上次发布点 + 已过时间 × 倍速」偏差过大 ⇒ 视为一次跳转。
-  bool _isPositionJump(PlaybackSnapshot snap) {
-    final publishedAt = _lastStatePublishAt;
-    if (publishedAt == null) return true;
-    // 暂停时进度本来就不走，若还按倍速外推会算出巨大偏差，把每一次暂停期
-    // 间的事件都误判成跳转。
-    final speed = snap.isPlaying ? player.speed.value : 0.0;
-    final elapsedMs = DateTime.now().difference(publishedAt).inMilliseconds;
-    final expectedMs =
-        _lastPublishedPosition.inMilliseconds + (elapsedMs * speed).round();
-    return (snap.position.inMilliseconds - expectedMs).abs() > 2500;
-  }
-
   void _markStatePublished(PlaybackSnapshot snap) {
-    _lastPublishedPosition = snap.position;
-    _lastStatePublishAt = DateTime.now();
+    _lastSentPosition = snap.position;
+    _lastSentAt = DateTime.now();
   }
 
   /// 播放中每 [_playbackHeartbeatInterval] 兜底校正一次进度；暂停/停止时

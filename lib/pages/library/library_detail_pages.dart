@@ -14,8 +14,10 @@ import '../../app/services/player_service.dart';
 
 import '../../app/state/settings_lyric_companion.dart';
 import '../../app/state/settings_playback_state.dart';
+import '../../app/state/album_playback_skip_state.dart';
 import '../../app/state/song_state.dart';
 import '../../components/index.dart';
+import '../../components/player/sleeve_artwork.dart';
 import '../songs/song_detail_sheet.dart';
 import 'artist_album_edit_page.dart';
 import 'library_metadata.dart';
@@ -137,6 +139,8 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
   late final _albumGroups = createSignal<List<_AlbumGroup>>([]);
   late final _representative = createSignal<SongEntity?>(null);
   late final _isRefreshing = createSignal(false);
+  late final _artistSortKey = createSignal('title');
+  late final _artistSortAscending = createSignal(true);
 
   /// 已加载页数：首拉 page:1 size:200 一次拿完，后续填充从已加载页之后起。
   final int _loadedPages = 1;
@@ -199,6 +203,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
           guid: guid,
           name: _artistName,
           coverId: _artistCoverIdFor(_songs.value, guid),
+          updatedAt: _songs.value.firstOrNull?.artistUpdatedAtForGuid(guid),
         ),
       ),
     );
@@ -263,6 +268,39 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
     _isRefreshing.value = false;
   }
 
+  void _showArtistSortSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => SortSheet(
+        title: '排序',
+        options: const [
+          SortOption(key: 'title', label: '歌曲名称', icon: Icons.sort_by_alpha),
+          SortOption(key: 'artist', label: '歌手名称', icon: Icons.person_outline),
+          SortOption(key: 'duration', label: '歌曲时长', icon: Icons.schedule),
+        ],
+        currentKey: _artistSortKey.value,
+        ascending: _artistSortAscending.value,
+        onSelectKey: (value) {
+          _artistSortKey.value = value;
+          _sortArtistSongs();
+        },
+        onSelectAscending: (value) {
+          _artistSortAscending.value = value;
+          _sortArtistSongs();
+        },
+      ),
+    );
+  }
+
+  void _sortArtistSongs() {
+    _songs.value = sortAlbumDetailSongs(
+      _songs.value,
+      sortKey: _artistSortKey.value,
+      ascending: _artistSortAscending.value,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -275,7 +313,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
         cancelMultiSelectOnBack: isMultiSelecting,
         onCancelMultiSelect: exitMultiSelect,
         appBar: AppTopBar(
-          title: isMultiSelecting ? '已选 $selectedCount 首' : _artistName,
+          title: isMultiSelecting ? '已选 $selectedCount 首' : '',
           leading: isMultiSelecting
               ? IconButton(
                   icon: const Icon(Icons.close_rounded),
@@ -313,10 +351,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
                         );
                       },
                     ),
-                  MultiSelectToggleButton(
-                    enabled: false,
-                    onTap: toggleMultiSelect,
-                  ),
+                  const SizedBox(width: 12),
                 ],
         ),
         body: Watch.builder(
@@ -328,6 +363,11 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
             final albumNames = _albumNames.value;
             final albums = _albumGroups.value;
             final representative = _representative.value;
+            final rawArtistCover = _artistCoverIdFor(songs, widget.artistGuid);
+            final artistCoverId =
+                rawArtistCover != null && rawArtistCover.isNotEmpty
+                    ? rawArtistCover
+                    : null;
 
             return Column(
               children: [
@@ -335,57 +375,38 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
                   child: ListView(
               padding: const EdgeInsets.only(top: 0, bottom: 160),
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (representative != null)
-                        _ArtistHeaderAvatar(
-                          coverId: _artistCoverIdFor(songs, widget.artistGuid),
+                LibraryDetailHeader(
+                  // 有歌手照片时用圆形头像（人像）；没有就摆出他的几张唱片，
+                  // 不把歌曲封面裁成圆形冒充头像。
+                  artwork: representative != null && artistCoverId != null
+                      ? _ArtistHeaderAvatar(
+                          coverId: artistCoverId,
+                          updatedAt: representative?.artistUpdatedAtForGuid(widget.artistGuid) ?? representative?.firstArtistUpdatedAt,
                           name: _artistName,
-                          size: 110,
+                          size: 160,
                           fallback: representative,
                         )
-                      else
-                        CircleAvatar(
-                          radius: 55,
-                          child: Text(
-                            _artistName.isEmpty
-                                ? '?'
-                                : _artistName.substring(0, 1),
-                            style: const TextStyle(fontSize: 36),
-                          ),
+                      : RecordStack(
+                          songs: songs,
+                          size: 160,
+                          placeholderIcon: Icons.person_rounded,
                         ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _artistName,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '专辑：${albumNames.length}  歌曲：${songs.length}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: theme.textTheme.bodySmall?.color
-                                    ?.withValues(alpha: 0.7),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                  title: _artistName,
+                  meta: '${albumNames.length} 张专辑 · ${songs.length} 首',
                 ),
+                if (!isMultiSelecting)
+                  LibraryPlaybackActions(
+                    enabled: songs.isNotEmpty,
+                    onPlay: () async {
+                      final full = await _fetchFilledSongs();
+                      await player.playQueue(full, 0);
+                    },
+                    onShuffle: () async {
+                      final full = await _fetchFilledSongs();
+                      final shuffled = List<SongEntity>.from(full)..shuffle();
+                      await player.playQueue(shuffled, 0);
+                    },
+                  ),
                 Divider(
                   height: 1,
                   thickness: 0.5,
@@ -394,41 +415,28 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
                   color: Colors.grey.withValues(alpha: 0.2),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: Row(
                     children: [
-                      Text(
-                        '歌曲',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
+                      Expanded(
+                        child: Text(
+                          '歌曲',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.shuffle),
-                        tooltip: '随机播放',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: songs.isEmpty
-                            ? null
-                            : () async {
-                                // 按队列上限拉满再随机
-                                final full = await _fetchFilledSongs();
-                                final shuffled = List<SongEntity>.from(full)
-                                  ..shuffle();
-                                await player.playQueue(shuffled, 0);
-                              },
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.play_arrow),
-                        tooltip: '顺序播放',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: songs.isEmpty
-                            ? null
-                            : () async {
-                                final full = await _fetchFilledSongs();
-                                await player.playQueue(full, 0);
-                              },
-                      ),
+                      MediaListHeader(
+                        compact: true,
+                  multiSelect: isMultiSelecting,
+                  isAllSelected: selectedCount == multiSelectSongs.length &&
+                      multiSelectSongs.isNotEmpty,
+                  selectedCount: selectedCount,
+                  totalCount: multiSelectSongs.length,
+                  onToggleSelectAll: toggleSelectAll,
+                  onSort: _showArtistSortSheet,
+                        onToggleMultiSelect: toggleMultiSelect,
+                        ),
                     ],
                   ),
                 ),
@@ -510,12 +518,13 @@ class _ArtistDetailPageState extends State<ArtistDetailPage>
                             isScrollControlled: true,
                             builder: (_) => SongDetailSheet(
                               song: song,
+                              onUpdated: (_) => _load(),
                               onOpenArtist: (artistName) {
                                 Navigator.of(context).push(
                                   buildAppPageRoute(
                                     (_) => ArtistDetailPage(
                                       artistName: artistName,
-                                      artistGuid: song.firstArtistGuid,
+                                      artistGuid: song.artistGuidForName(artistName),
                                     ),
                                   ),
                                 );
@@ -699,6 +708,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
           guid: guid,
           name: _albumName,
           coverId: _songs.value.firstOrNull?.albumCoverId,
+          updatedAt: _songs.value.firstOrNull?.albumUpdatedAt,
         ),
       ),
     );
@@ -758,13 +768,147 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
     );
   }
 
+  Future<void> _showAlbumPlaybackSkipSettings() async {
+    final albumGuid = widget.albumGuid;
+    if (albumGuid == null || albumGuid.isEmpty) return;
+    final current = await AlbumPlaybackSkipSettings.get(albumGuid);
+    if (!mounted) return;
+    var introSeconds = current.introSeconds;
+    var outroSeconds = current.outroSeconds;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          String formatSkipDuration(int seconds) {
+            final minutes = seconds ~/ 60;
+            final remainingSeconds = seconds % 60;
+            if (minutes == 0) return '$remainingSeconds 秒';
+            if (remainingSeconds == 0) return '$minutes 分钟';
+            return '$minutes 分 $remainingSeconds 秒';
+          }
+
+          Widget durationSetting({
+            required String title,
+            required String description,
+            required int value,
+            required ValueChanged<int> onChanged,
+          }) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(title, style: Theme.of(context).textTheme.titleSmall),
+                    ),
+                    Text(
+                      value == 0 ? '关闭' : formatSkipDuration(value),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  description,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                Slider(
+                  value: value.toDouble(),
+                  min: 0,
+                  max: AlbumPlaybackSkipSettings.maxSeconds.toDouble(),
+                  divisions: AlbumPlaybackSkipSettings.maxSeconds,
+                  label: formatSkipDuration(value),
+                  onChanged: (next) => onChanged(next.round()),
+                ),
+              ],
+            );
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                22,
+                20,
+                16 + MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: Material(
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('专辑播放设置', style: Theme.of(context).textTheme.titleLarge),
+                      const SizedBox(height: 6),
+                      Text(
+                        '设置仅对本专辑生效，播放本专辑歌曲时自动跳过。',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      durationSetting(
+                        title: '跳过片头',
+                        description: '从歌曲开头跳过指定秒数',
+                        value: introSeconds,
+                        onChanged: (value) => setSheetState(() => introSeconds = value),
+                      ),
+                      const SizedBox(height: 12),
+                      durationSetting(
+                        title: '跳过片尾',
+                        description: '播放到歌曲结尾前自动切换下一首',
+                        value: outroSeconds,
+                        onChanged: (value) => setSheetState(() => outroSeconds = value),
+                      ),
+                      const SizedBox(height: 18),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: () async {
+                            await AlbumPlaybackSkipSettings.set(
+                              albumGuid,
+                              introSeconds: introSeconds,
+                              outroSeconds: outroSeconds,
+                            );
+                            if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+                          },
+                          child: const Text('保存设置'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _showMoreSheet() {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) {
-        return SortSheet(
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .85,
+          ),
+          child: SortSheet(
           title: '更多',
+          scrollable: true,
           options: const [
             SortOption(
               key: 'trackNumber',
@@ -800,6 +944,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
               );
             },
           ),
+          ),
         );
       },
     );
@@ -817,7 +962,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
         cancelMultiSelectOnBack: isMultiSelecting,
         onCancelMultiSelect: exitMultiSelect,
         appBar: AppTopBar(
-          title: isMultiSelecting ? '已选 $selectedCount 首' : _albumName,
+          title: isMultiSelecting ? '已选 $selectedCount 首' : '',
           leading: isMultiSelecting
               ? IconButton(
                   icon: const Icon(Icons.close_rounded),
@@ -838,6 +983,12 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
                 ]
               : [
                   if (widget.albumGuid != null)
+                    IconButton(
+                      tooltip: '片头片尾跳过设置',
+                      icon: const Icon(Icons.timer_outlined),
+                      onPressed: _showAlbumPlaybackSkipSettings,
+                    ),
+                  if (widget.albumGuid != null)
                     ValueListenableBuilder<bool>(
                       valueListenable: LyricCompanionSettings.enabled,
                       builder: (context, enabled, _) {
@@ -855,16 +1006,6 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
                         );
                       },
                     ),
-                  IconButton(
-                    tooltip: '更多',
-                    icon: const Icon(Icons.more_vert_rounded),
-                    onPressed: _showMoreSheet,
-                  ),
-                  MultiSelectToggleButton(
-                    enabled: false,
-                    onTap: toggleMultiSelect,
-                  ),
-                  const SizedBox(width: 8),
                 ],
         ),
         body: Watch.builder(
@@ -894,67 +1035,49 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
               children: [
                 Expanded(
                   child: ListView(
-              padding: const EdgeInsets.only(top: 12, bottom: 160),
+              padding: const EdgeInsets.only(top: 4, bottom: 160),
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (representative != null)
-                        _AlbumHeaderCover(
-                          coverId: representative.albumCoverId,
-                          size: 110,
-                          fallback: representative,
-                        )
-                      else
-                        Container(
-                          width: 110,
-                          height: 110,
-                          decoration: BoxDecoration(
-                            color: theme.cardColor,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _albumName,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              artistLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: theme.textTheme.bodyMedium?.color
-                                    ?.withValues(alpha: 0.85),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              infoText,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: theme.textTheme.bodySmall?.color
-                                    ?.withValues(alpha: 0.7),
-                              ),
-                            ),
-                          ],
-                        ),
+                LibraryDetailHeader(
+                  artwork: SizedBox(
+                    height: 350,
+                    child: Center(
+                      child: _AlbumDetailSleeve(
+                        size: 190,
+                        coverId: (representative?.albumCoverId?.isNotEmpty ?? false)
+                            ? representative!.albumCoverId
+                            : representative?.coverId,
+                        updatedAt: representative?.albumUpdatedAt ?? representative?.updatedAt,
+                        cover: representative != null
+                            ? _AlbumHeaderCover(
+                                coverId: representative.albumCoverId,
+                                updatedAt: representative.albumUpdatedAt,
+                                size: 190,
+                                fallback: representative,
+                                radius: 0,
+                              )
+                            : ColoredBox(color: theme.cardColor),
+                        songIds: songs.map((song) => song.id).toSet(),
+                        trackTitles: songs.map((song) => song.title).toList(),
                       ),
-                    ],
+                    ),
                   ),
+                  artworkTitleSpacing: 0,
+                  topPadding: 12,
+                  title: _albumName,
+                  subtitle: artistLabel,
+                  meta: infoText,
+                ),
+                LibraryPlaybackActions(
+                  enabled: songs.isNotEmpty,
+                  onPlay: () async {
+                    final full = await _fetchFilledSongs();
+                    await player.playQueue(full, 0);
+                  },
+                  onShuffle: () async {
+                    final full = await _fetchFilledSongs();
+                    final shuffled = List<SongEntity>.from(full)..shuffle();
+                    await player.playQueue(shuffled, 0);
+                  },
                 ),
                 Divider(
                   height: 1,
@@ -964,40 +1087,27 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
                   color: Colors.grey.withValues(alpha: 0.2),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: Row(
                     children: [
-                      Text(
-                        '歌曲',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
+                      Expanded(
+                        child: Text(
+                          '歌曲',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.shuffle),
-                        tooltip: '随机播放',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: songs.isEmpty
-                            ? null
-                            : () async {
-                                // 按队列上限拉满再随机
-                                final full = await _fetchFilledSongs();
-                                final shuffled = List<SongEntity>.from(full)
-                                  ..shuffle();
-                                await player.playQueue(shuffled, 0);
-                              },
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.play_arrow),
-                        tooltip: '顺序播放',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: songs.isEmpty
-                            ? null
-                            : () async {
-                                final full = await _fetchFilledSongs();
-                                await player.playQueue(full, 0);
-                              },
+                      MediaListHeader(
+                        compact: true,
+                        multiSelect: isMultiSelecting,
+                        isAllSelected: selectedCount == multiSelectSongs.length &&
+                            multiSelectSongs.isNotEmpty,
+                        selectedCount: selectedCount,
+                        totalCount: multiSelectSongs.length,
+                        onToggleSelectAll: toggleSelectAll,
+                        onSort: _showMoreSheet,
+                        onToggleMultiSelect: toggleMultiSelect,
                       ),
                     ],
                   ),
@@ -1085,12 +1195,13 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
                             isScrollControlled: true,
                             builder: (_) => SongDetailSheet(
                               song: song,
+                              onUpdated: (_) => _load(),
                               onOpenArtist: (artistName) {
                                 Navigator.of(context).push(
                                   buildAppPageRoute(
                                     (_) => ArtistDetailPage(
                                       artistName: artistName,
-                                      artistGuid: song.firstArtistGuid,
+                                      artistGuid: song.artistGuidForName(artistName),
                                     ),
                                   ),
                                 );
@@ -1143,6 +1254,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage>
                     return ListTile(
                       leading: _ArtistCoverTile(
                         coverId: artistCoverId,
+                        updatedAt: artistSong.artistUpdatedAtForName(artist) ?? artistSong.firstArtistUpdatedAt,
                         size: 44,
                         fallback: artistSong,
                         placeholder: CircleAvatar(
@@ -1191,29 +1303,117 @@ class _AlbumGroup {
 
 /// 歌手头像：有歌手自身 coverId 时显示歌手图片，否则回退到代表性歌曲封面，
 /// 再不行显示首字母占位。头像为圆形（对齐歌手列表的 _ArtistAvatar）。
+/// 专辑详情页唱片盒：从当前专辑封面提取主色，异步完成后更新外壳配色。
+class _AlbumDetailSleeve extends StatefulWidget {
+  final double size;
+  final String? coverId;
+  final int? updatedAt;
+  final Widget cover;
+  final Set<String> songIds;
+  final List<String> trackTitles;
+
+  const _AlbumDetailSleeve({
+    required this.size,
+    required this.coverId,
+    this.updatedAt,
+    required this.cover,
+    required this.songIds,
+    required this.trackTitles,
+  });
+
+  @override
+  State<_AlbumDetailSleeve> createState() => _AlbumDetailSleeveState();
+}
+
+class _AlbumDetailSleeveState extends State<_AlbumDetailSleeve> {
+  Color? _tint;
+  int _requestId = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _extractCoverColor();
+  }
+
+  @override
+  void didUpdateWidget(_AlbumDetailSleeve oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.coverId != widget.coverId || oldWidget.updatedAt != widget.updatedAt) {
+      _tint = null;
+      _extractCoverColor();
+    }
+  }
+
+  Future<void> _extractCoverColor() async {
+    final coverId = widget.coverId;
+    final requestId = ++_requestId;
+    if (coverId == null || coverId.isEmpty) {
+      if (mounted) setState(() => _tint = null);
+      return;
+    }
+
+    final provider = CachedNetworkImageProvider(
+      FeiNiuApiClient.instance.coverUrl(
+        coverId,
+        size: FeiNiuApiClient.coverRequestSize,
+        updatedAt: widget.updatedAt,
+      ),
+      headers: FeiNiuApiClient.imageAuthHeaders(),
+    );
+
+    try {
+      final scheme = await ColorScheme.fromImageProvider(
+        provider: provider,
+        brightness: Theme.of(context).brightness,
+      );
+      if (!mounted || requestId != _requestId) return;
+      setState(() => _tint = scheme.primary);
+    } catch (_) {
+      // 封面加载或解码失败时保留唱片组件的主题默认配色。
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PlayingSleeve(
+      size: widget.size,
+      cover: widget.cover,
+      songIds: widget.songIds,
+      trackTitles: widget.trackTitles,
+      tint: _tint,
+      respectStreamlinedMode: true,
+    );
+  }
+}
+
 /// 专辑封面头部：有专辑自身 coverId 时显示专辑图片，否则回退到代表性歌曲封面。
 /// 圆角矩形（对齐专辑列表封面样式）。
 class _AlbumHeaderCover extends StatelessWidget {
   final String? coverId;
+  final int? updatedAt;
   final double size;
   final SongEntity fallback;
+  final double radius;
 
   const _AlbumHeaderCover({
     required this.coverId,
+    this.updatedAt,
     required this.size,
     required this.fallback,
+    this.radius = 12,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final borderRadius = BorderRadius.circular(12);
+    final borderRadius = BorderRadius.circular(radius);
 
     // 专辑自身图片
     if (coverId != null && coverId!.isNotEmpty) {
       final coverUrl = FeiNiuApiClient.instance.coverUrl(
         coverId!,
         size: FeiNiuApiClient.coverRequestSize,
+        updatedAt: updatedAt,
       );
       return ClipRRect(
         borderRadius: borderRadius,
@@ -1223,6 +1423,9 @@ class _AlbumHeaderCover extends StatelessWidget {
           height: size,
           fit: BoxFit.cover,
           httpHeaders: FeiNiuApiClient.imageAuthHeaders(),
+          fadeInDuration: Duration.zero,
+          fadeOutDuration: Duration.zero,
+          useOldImageOnUrlChange: true,
           errorWidget: (_, _, _) => Container(
             width: size,
             height: size,
@@ -1241,7 +1444,7 @@ class _AlbumHeaderCover extends StatelessWidget {
     return ArtworkWidget(
       song: fallback,
       size: size,
-      borderRadius: 12,
+      borderRadius: radius,
       placeholder: Container(
         width: size,
         height: size,
@@ -1256,12 +1459,14 @@ class _AlbumHeaderCover extends StatelessWidget {
 
 class _ArtistHeaderAvatar extends StatelessWidget {
   final String? coverId;
+  final int? updatedAt;
   final String name;
   final double size;
   final SongEntity fallback;
 
   const _ArtistHeaderAvatar({
     required this.coverId,
+    this.updatedAt,
     required this.name,
     required this.size,
     required this.fallback,
@@ -1277,12 +1482,24 @@ class _ArtistHeaderAvatar extends StatelessWidget {
       final coverUrl = FeiNiuApiClient.instance.coverUrl(
         coverId!,
         size: FeiNiuApiClient.coverRequestSize,
+        updatedAt: updatedAt,
       );
-      return CircleAvatar(
-        radius: radius,
-        backgroundImage: CachedNetworkImageProvider(
-          coverUrl,
-          headers: FeiNiuApiClient.imageAuthHeaders(),
+      return ClipOval(
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: CachedNetworkImage(
+            imageUrl: coverUrl,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            httpHeaders: FeiNiuApiClient.imageAuthHeaders(),
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
+            useOldImageOnUrlChange: true,
+            placeholder: (_, _) => CircleAvatar(radius: radius, child: Text(initial)),
+            errorWidget: (_, _, _) => CircleAvatar(radius: radius, child: Text(initial)),
+          ),
         ),
       );
     }
@@ -1306,12 +1523,14 @@ class _ArtistHeaderAvatar extends StatelessWidget {
 /// 再不行显示占位图。圆形裁剪（对齐歌手列表的 _ArtistAvatar）。
 class _ArtistCoverTile extends StatelessWidget {
   final String? coverId;
+  final int? updatedAt;
   final double size;
   final SongEntity fallback;
   final Widget placeholder;
 
   const _ArtistCoverTile({
     required this.coverId,
+    this.updatedAt,
     required this.size,
     required this.fallback,
     required this.placeholder,
@@ -1326,6 +1545,7 @@ class _ArtistCoverTile extends StatelessWidget {
       final coverUrl = FeiNiuApiClient.instance.coverUrl(
         coverId!,
         size: FeiNiuApiClient.coverRequestSize,
+        updatedAt: updatedAt,
       );
       return ClipOval(
         child: SizedBox(
@@ -1335,6 +1555,9 @@ class _ArtistCoverTile extends StatelessWidget {
             imageUrl: coverUrl,
             httpHeaders: FeiNiuApiClient.imageAuthHeaders(),
             fit: BoxFit.cover,
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
+            useOldImageOnUrlChange: true,
             placeholder: (context, url) => placeholder,
             errorWidget: (context, url, error) => placeholder,
           ),

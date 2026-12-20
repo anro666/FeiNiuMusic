@@ -12,6 +12,7 @@ import '../../app/services/feiniu/api_models.dart';
 import '../../app/services/feiniu/track_service.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/settings_layout_state.dart';
+import '../../app/state/settings_playback_state.dart';
 import '../../app/state/song_state.dart';
 import '../../app/theme/app_styles.dart';
 import '../../app/tv/tv_layout.dart';
@@ -45,8 +46,9 @@ class _GenresPageState extends State<GenresPage> with SignalsMixin {
   late final _ascending = createSignal(genresDefaultAscending);
   late final _gridColumns = createSignal(2);
 
-  /// genreGUID → 该风格第一首歌曲封面 coverId
+  /// genreGUID → 该风格第一首歌曲封面 coverId / 更新时间
   late final _genreCovers = createSignal<Map<String, String?>>({});
+  late final _genreCoverUpdatedAt = createSignal<Map<String, int?>>({});
 
   // 本地搜索(样式对齐最近播放页): 仅过滤已加载列表
   final TextEditingController _searchController = TextEditingController();
@@ -152,6 +154,7 @@ class _GenresPageState extends State<GenresPage> with SignalsMixin {
     if (genres.isEmpty || !mounted) return;
     const scope = 'genres';
     const key = 'covers';
+    const updatedAtKey = 'cover_updated_at';
     // 断网兜底：先读已缓存的封面映射立即渲染，再对缺失风格后台拉取。
     try {
       final cachedJson = await ApiCacheManager.instance.getPersisted(
@@ -169,10 +172,21 @@ class _GenresPageState extends State<GenresPage> with SignalsMixin {
     } catch (e) {
       debugPrint('[GenresPage] covers cache read error: $e');
     }
-    // 只请求映射里还没有的风格（已含 null 表示已尝试过，避免重复请求）
-    final missing = genres
-        .where((g) => !_genreCovers.value.containsKey(g.guid))
-        .toList();
+    try {
+      final cachedJson = await ApiCacheManager.instance.getPersisted(scope, updatedAtKey);
+      if (cachedJson != null) {
+        final cached = (jsonDecode(cachedJson) as Map<String, dynamic>).map(
+          (k, v) => MapEntry(k, v is int ? v : int.tryParse(v?.toString() ?? '')),
+        );
+        _genreCoverUpdatedAt.value = {..._genreCoverUpdatedAt.value, ...cached};
+      }
+    } catch (e) {
+      debugPrint('[GenresPage] cover updatedAt cache read error: $e');
+    }
+    final missing = genres.where((g) =>
+      !_genreCovers.value.containsKey(g.guid) ||
+      (_genreCovers.value[g.guid] != null && !_genreCoverUpdatedAt.value.containsKey(g.guid))
+    ).toList();
     if (missing.isEmpty || !mounted) return;
     final results = await Future.wait(
       missing.map((g) async {
@@ -183,25 +197,24 @@ class _GenresPageState extends State<GenresPage> with SignalsMixin {
             size: 1,
           );
           final first = pageData.list.isNotEmpty ? pageData.list.first : null;
-          return (guid: g.guid, coverId: first?.coverId);
+          return (guid: g.guid, coverId: first?.coverId, updatedAt: first?.updatedAt);
         } catch (_) {
-          return (guid: g.guid, coverId: null);
+          return (guid: g.guid, coverId: null, updatedAt: null);
         }
       }),
     );
     if (!mounted) return;
     final map = Map<String, String?>.from(_genreCovers.value);
+    final updatedAtMap = Map<String, int?>.from(_genreCoverUpdatedAt.value);
     for (final r in results) {
       map[r.guid] = r.coverId;
+      updatedAtMap[r.guid] = r.updatedAt;
     }
     _genreCovers.value = map;
-    // 写回持久缓存（永久，与列表缓存一致）
+    _genreCoverUpdatedAt.value = updatedAtMap;
     try {
-      await ApiCacheManager.instance.set(
-        scope: scope,
-        key: key,
-        jsonData: jsonEncode(map),
-      );
+      await ApiCacheManager.instance.set(scope: scope, key: key, jsonData: jsonEncode(map));
+      await ApiCacheManager.instance.set(scope: scope, key: updatedAtKey, jsonData: jsonEncode(updatedAtMap));
     } catch (e) {
       debugPrint('[GenresPage] covers cache write error: $e');
     }
@@ -574,6 +587,7 @@ class _GenresPageState extends State<GenresPage> with SignalsMixin {
                                                     aspectRatio: 1,
                                                     child: _GenreCover(
                                                       coverId: coverId,
+                                                      updatedAt: _genreCoverUpdatedAt.value[g.guid],
                                                       borderRadius: 16,
                                                       genreName: g.name,
                                                       placeholder:
@@ -656,12 +670,14 @@ class _GenresPageState extends State<GenresPage> with SignalsMixin {
 /// 无封面数据时只显示圆形底图（底图本身已含圆形专辑占位）。
 class _GenreCover extends StatelessWidget {
   final String? coverId;
+  final int? updatedAt;
   final double borderRadius;
   final String genreName;
   final Widget placeholder;
 
   const _GenreCover({
     required this.coverId,
+    this.updatedAt,
     required this.borderRadius,
     required this.genreName,
     required this.placeholder,
@@ -692,6 +708,7 @@ class _GenreCover extends StatelessWidget {
           final coverUrl = FeiNiuApiClient.instance.coverUrl(
             coverId!,
             size: FeiNiuApiClient.coverRequestSize,
+            updatedAt: updatedAt,
           );
           centerCover = ClipOval(
             child: CachedNetworkImage(
@@ -700,6 +717,9 @@ class _GenreCover extends StatelessWidget {
               width: coverSize,
               height: coverSize,
               fit: BoxFit.cover,
+              fadeInDuration: Duration.zero,
+              fadeOutDuration: Duration.zero,
+              useOldImageOnUrlChange: true,
               placeholder: (context, url) =>
                   _circlePlaceholder(theme, coverSize),
               errorWidget: (context, url, error) =>
@@ -832,33 +852,6 @@ class _GenreDetailPageState extends State<GenreDetailPage>
     }
   }
 
-  /// 按目标数量加载：循环整页 _pageSize 直到达到 target 或没有更多。
-  Future<void> _loadMoreToTarget(int target) async {
-    if (_loadingMore.value || target <= _songs.value.length) return;
-    _loadingMore.value = true;
-    try {
-      while (mounted && _songs.value.length < target && _hasMore) {
-        if (!await _fetchAndAppendNextPage()) break;
-      }
-    } finally {
-      if (mounted) _loadingMore.value = false;
-    }
-  }
-
-  /// 点击数量显示 → 弹出输入对话框，按用户指定的数量加载。
-  Future<void> _showLoadMoreDialog() async {
-    final loaded = _songs.value.length;
-    if (_total <= loaded) return;
-    final target = await LoadMoreCountDialog.show(
-      context,
-      currentCount: loaded,
-      maxTotal: _total,
-      title: '风格歌曲加载更多',
-    );
-    if (target == null || !mounted || target <= loaded) return;
-    await _loadMoreToTarget(target);
-  }
-
   String _apiSortParam() {
     return '${_sortKey.value},${_ascending.value ? 'asc' : 'desc'}';
   }
@@ -897,6 +890,27 @@ class _GenreDetailPageState extends State<GenreDetailPage>
     return pageData.list
         .map((t) => _trackService.trackToSongEntity(t))
         .toList();
+  }
+
+  /// 播放该流派的完整队列，按队列上限自动补齐分页数据。
+  Future<List<SongEntity>> _fetchFilledSongs() async {
+    final full = List<SongEntity>.from(_songs.value);
+    final cap = AppPlaybackQueueSettings.maxQueueLength.value.clamp(10, 1000);
+    var page = 1;
+    while (full.length < cap) {
+      final songs = await _fetchGenrePage(page++);
+      if (songs.isEmpty) break;
+      full.addAll(songs);
+    }
+    if (full.length > cap) full.removeRange(cap, full.length);
+    return full;
+  }
+
+  Future<void> _playAll({required bool shuffle}) async {
+    if (_songs.value.isEmpty) return;
+    final full = await _fetchFilledSongs();
+    if (shuffle) full.shuffle();
+    await _player.playQueue(full, 0);
   }
 
   /// 播放该流派歌曲：已加载数据不足队列上限时，自动分页拉取填充到上限。
@@ -944,7 +958,7 @@ class _GenreDetailPageState extends State<GenreDetailPage>
       extendBodyBehindAppBar: true,
       showMiniPlayer: !isMultiSelecting,
       appBar: AppTopBar(
-        title: isMultiSelecting ? '已选 $selectedCount 首' : widget.genre.name,
+        title: isMultiSelecting ? '已选 $selectedCount 首' : '',
         leading: isMultiSelecting
             ? IconButton(
                 icon: const Icon(Icons.close_rounded),
@@ -964,11 +978,7 @@ class _GenreDetailPageState extends State<GenreDetailPage>
                 MultiSelectToggleButton(enabled: true, onTap: exitMultiSelect),
               ]
             : [
-                SortActionButton(onTap: _showSortSheet),
-                MultiSelectToggleButton(
-                  enabled: false,
-                  onTap: toggleMultiSelect,
-                ),
+
               ],
       ),
       body: Watch.builder(
@@ -978,124 +988,177 @@ class _GenreDetailPageState extends State<GenreDetailPage>
           }
 
           final songs = _songs.value;
-          if (songs.isEmpty) {
-            return Center(
-              child: Text(
-                '暂无歌曲',
-                style: TextStyle(color: scheme.onSurfaceVariant),
-              ),
-            );
-          }
 
           return RefreshIndicator(
             onRefresh: () => _load(forceRefresh: true),
-            child: Column(
-              children: [
-                Container(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  alignment: Alignment.centerLeft,
-                  child: LoadMoreCountText(
-                    text: '共 ${_songs.value.length} 首',
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant,
-                      fontSize: 13,
+            child: ListView.builder(
+              controller: _scrollController,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 160),
+              itemCount: songs.length + 2 + (songs.isEmpty ? 1 : 0) +
+                  (_loadingMore.value ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (index == 0) {
+                  return LibraryDetailHeader(
+                    artwork: SizedBox(
+                      width: 160,
+                      height: 160,
+                      child: _GenreCover(
+                        coverId: songs.isNotEmpty ? songs.first.coverId : null,
+                        updatedAt: songs.isNotEmpty ? songs.first.updatedAt : null,
+                        borderRadius: 16,
+                        genreName: widget.genre.name,
+                        placeholder: const SizedBox.shrink(),
+                      ),
                     ),
-                    onTap: (_hasMore && _total > 0)
-                        ? _showLoadMoreDialog
-                        : null,
-                  ),
-                ),
-                Expanded(
-                  child: ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 160),
-                    itemCount: songs.length + (_loadingMore.value ? 1 : 0),
-                    itemBuilder: (context, index) {
-                      if (index >= songs.length) {
-                        return const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(8),
-                            child: SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                          ),
+                    title: widget.genre.name,
+                    meta: '$_total 首歌曲',
+                  );
+                }
+                if (index == 1) {
+                  return isMultiSelecting
+                      ? const SizedBox.shrink()
+                      : LibraryPlaybackActions(
+                          enabled: songs.isNotEmpty,
+                          onPlay: () => _playAll(shuffle: false),
+                          onShuffle: () => _playAll(shuffle: true),
                         );
-                      }
-                      final song = songs[index];
-                      final selected = isSongSelected(song.id);
-                      return InkWell(
-                        onTap: () => isMultiSelecting
-                            ? toggleSongSelection(song.id)
-                            : _playSong(index),
-                        onLongPress: isMultiSelecting
-                            ? null
-                            : () {
-                                showModalBottomSheet<void>(
-                                  context: context,
-                                  backgroundColor: Colors.transparent,
-                                  isScrollControlled: true,
-                                  builder: (_) => SongDetailSheet(song: song),
-                                );
-                              },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Row(
-                            children: [
-                              if (isMultiSelecting) ...[
-                                Icon(
-                                  selected
-                                      ? Icons.check_circle
-                                      : Icons.circle_outlined,
-                                  size: 20,
-                                  color: selected
-                                      ? scheme.primary
-                                      : Theme.of(context).disabledColor,
+                }
+                if (index == 2) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Divider(
+                        height: 1,
+                        thickness: 0.5,
+                        indent: 16,
+                        endIndent: 16,
+                        color: Colors.grey.withValues(alpha: 0.2),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 10, 0, 2),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '歌曲',
+                                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
                                 ),
-                                const SizedBox(width: 12),
-                              ],
-                              ArtworkWidget(
-                                song: song,
-                                size: 48,
-                                borderRadius: 8,
                               ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      song.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      song.artistDisplayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
+                            ),
+                            MediaListHeader(
+                              compact: true,
+                        multiSelect: isMultiSelecting,
+                        isAllSelected: selectedCount == multiSelectSongs.length &&
+                            multiSelectSongs.isNotEmpty,
+                        selectedCount: selectedCount,
+                        totalCount: multiSelectSongs.length,
+                        onToggleSelectAll: toggleSelectAll,
+                        onSort: _showSortSheet,
+                              onToggleMultiSelect: toggleMultiSelect,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                }
+                if (songs.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 48),
+                    child: Center(
+                      child: Text(
+                        '暂无歌曲',
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  );
+                }
+                final songIndex = index - 2;
+                if (songIndex >= songs.length) {
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                  );
+                }
+                final song = songs[songIndex];
+                final selected = isSongSelected(song.id);
+                return InkWell(
+                  onTap: () => isMultiSelecting
+                      ? toggleSongSelection(song.id)
+                      : _playSong(songIndex),
+                  onLongPress: isMultiSelecting
+                      ? null
+                      : () {
+                          showModalBottomSheet<void>(
+                            context: context,
+                            backgroundColor: Colors.transparent,
+                            isScrollControlled: true,
+                            builder: (_) => SongDetailSheet(
+                              song: song,
+                              onUpdated: (_) => _load(),
+                            ),
+                          );
+                        },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        if (isMultiSelecting) ...[
+                          Icon(
+                            selected
+                                ? Icons.check_circle
+                                : Icons.circle_outlined,
+                            size: 20,
+                            color: selected
+                                ? scheme.primary
+                                : Theme.of(context).disabledColor,
+                          ),
+                          const SizedBox(width: 12),
+                        ],
+                        ArtworkWidget(
+                          song: song,
+                          size: 48,
+                          borderRadius: 8,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                song.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                song.artistDisplayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: scheme.onSurfaceVariant,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                      );
-                    },
+                      ],
+                    ),
                   ),
-                ),
-                if (isMultiSelecting) buildMultiSelectBar(),
-              ],
+                );
+              },
             ),
           );
         },

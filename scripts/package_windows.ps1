@@ -13,6 +13,7 @@
 
 param(
   [string]$Version = "",
+  [string]$BuildNumber = "",
   [switch]$Build
 )
 
@@ -41,10 +42,24 @@ if ([string]::IsNullOrEmpty($Version)) {
 
 # 可选：先构建再打包（CI / 一键脚本用）
 if ($Build) {
+  Write-Host ">>> 准备最新 FeiNiuMusicP2PCore 发行版 ..."
+  Push-Location $Root
+  try {
+    flutter pub get
+    if ($LASTEXITCODE -ne 0) { Write-Error "flutter pub get 失败（exit=$LASTEXITCODE）"; exit 1 }
+    dart run tool/fetch_p2p_core.dart --target windows
+    if ($LASTEXITCODE -ne 0) { Write-Error "P2P 核心下载失败（exit=$LASTEXITCODE）"; exit 1 }
+  } finally {
+    Pop-Location
+  }
   Write-Host ">>> 开始 flutter build windows --release ..."
   Push-Location $Root
   try {
-    flutter build windows --release
+    $BuildArgs = @("build", "windows", "--release", "--build-name", $Version)
+    if (-not [string]::IsNullOrEmpty($BuildNumber)) {
+      $BuildArgs += @("--build-number", $BuildNumber)
+    }
+    flutter @BuildArgs
     if ($LASTEXITCODE -ne 0) {
       Write-Error "flutter build 失败（exit=$LASTEXITCODE）"
       exit 1
@@ -56,6 +71,10 @@ if ($Build) {
 
 if (-not (Test-Path (Join-Path $ReleaseDir "飞牛音乐.exe"))) {
   Write-Error "未找到 飞牛音乐.exe，请先运行 flutter build windows --release 或用 -Build 参数"
+  exit 1
+}
+if (-not (Test-Path (Join-Path $ReleaseDir "fn-p2p.exe"))) {
+  Write-Error "Windows 发布包缺少 fn-p2p.exe，P2P 核心未正确集成。请检查 FeiNiuMusicP2PCore 下载和 CMake 构建。"
   exit 1
 }
 

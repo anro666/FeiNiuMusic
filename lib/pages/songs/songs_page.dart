@@ -14,10 +14,12 @@ import '../../app/services/feiniu/track_service.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/settings_layout_state.dart';
 import '../../app/state/song_state.dart';
+import '../../app/theme/app_tokens.dart';
 import '../../app/utils/api_cache_manager.dart';
 import '../../app/utils/deferred_page_init_mixin.dart';
 import '../../app/utils/primary_tab_refresh_mixin.dart';
 import '../../components/index.dart';
+import '../../components/focus/tv_focusable.dart';
 import '../search/search_page.dart';
 import '../library/library_detail_pages.dart';
 import '../library/folders_page.dart';
@@ -39,7 +41,6 @@ class _SongsPageState extends State<SongsPage>
         PrimaryTabRefreshMixin {
   static const String _prefsSortKey = 'songs_sort_key';
   static const String _prefsSortAsc = 'songs_sort_asc';
-  static const double _itemExtent = 64;
   static const int _pageSize = 100;
 
   @override
@@ -574,15 +575,20 @@ class _SongsPageState extends State<SongsPage>
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                       child: Row(
                         children: [
-                          InkWell(
+                          TvFocusable(
+                            enabled: AppLayoutSettings.tvMode.value,
                             borderRadius: BorderRadius.circular(16),
-                            onTap: () => _player.startRoamPlayback(),
-                            child: Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: Icon(
-                                Icons.shuffle_rounded,
-                                size: 18,
-                                color: scheme.primary,
+                            onActivate: () => _player.startRoamPlayback(),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: () => _player.startRoamPlayback(),
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Icon(
+                                  Icons.shuffle_rounded,
+                                  size: 18,
+                                  color: scheme.primary,
+                                ),
                               ),
                             ),
                           ),
@@ -596,18 +602,23 @@ class _SongsPageState extends State<SongsPage>
                           ),
                           const Spacer(),
                           // 文件夹视图入口（官方共享音乐库）
-                          InkWell(
+                          TvFocusable(
+                            enabled: AppLayoutSettings.tvMode.value,
                             borderRadius: BorderRadius.circular(16),
-                            onTap: _openFolders,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 4,
-                              ),
-                              child: Icon(
-                                Icons.folder_outlined,
-                                size: 20,
-                                color: scheme.onSurfaceVariant,
+                            onActivate: _openFolders,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: _openFolders,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 4,
+                                ),
+                                child: Icon(
+                                  Icons.folder_outlined,
+                                  size: 20,
+                                  color: scheme.onSurfaceVariant,
+                                ),
                               ),
                             ),
                           ),
@@ -629,7 +640,9 @@ class _SongsPageState extends State<SongsPage>
                         ),
                         itemCount:
                             songs.length + (_isLoadingMore.value ? 1 : 0),
-                        itemExtent: _itemExtent,
+                        itemExtent: AppLayoutSettings.tvMode.value
+                            ? MediaListTile.tvHeight
+                            : MediaListTile.height,
                         addAutomaticKeepAlives: true,
                         scrollCacheExtent: ScrollCacheExtent.pixels(300),
                         itemBuilder: (context, index) {
@@ -650,14 +663,11 @@ class _SongsPageState extends State<SongsPage>
 
                           final song = songs[index];
                           final isCurrent = _currentId.value == song.id;
-                          final isPlaying =
-                              isCurrent && _player.isPlaying.value;
                           final selected = isSongSelected(song.id);
 
                           return _SongListTile(
                             song: song,
                             isCurrent: isCurrent,
-                            isPlaying: isPlaying,
                             multiSelect: isMultiSelecting,
                             selected: selected,
                             onTap: () => isMultiSelecting
@@ -690,7 +700,7 @@ class _SongsPageState extends State<SongsPage>
         song: song,
         onUpdated: (_) => _loadSongs(forceRefresh: true),
         onOpenArtist: (name) {
-          final artistGuid = song.firstArtistGuid;
+          final artistGuid = song.artistGuidForName(name);
           if (artistGuid != null) {
             Navigator.of(context).push(
               MaterialPageRoute(
@@ -719,7 +729,6 @@ class _SongsPageState extends State<SongsPage>
 class _SongListTile extends StatelessWidget {
   final SongEntity song;
   final bool isCurrent;
-  final bool isPlaying;
   final bool multiSelect;
   final bool selected;
   final VoidCallback onTap;
@@ -728,7 +737,6 @@ class _SongListTile extends StatelessWidget {
   const _SongListTile({
     required this.song,
     required this.isCurrent,
-    required this.isPlaying,
     this.multiSelect = false,
     this.selected = false,
     required this.onTap,
@@ -737,68 +745,33 @@ class _SongListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final leading = ArtworkWidget(song: song, size: 48, borderRadius: 8);
-    return InkWell(
+    Widget artwork = ArtworkWidget(
+      song: song,
+      size: 48,
+      borderRadius: AppRadius.sm,
+    );
+    if (isCurrent) {
+      artwork = ValueListenableBuilder<bool>(
+        valueListenable: PlayerService.instance.isPlaying,
+        child: artwork,
+        builder: (context, playing, child) => NowPlayingCover(
+          borderRadius: AppRadius.sm,
+          playing: playing,
+          child: child!,
+        ),
+      );
+    }
+    return MediaListTile(
+      leading: artwork,
+      title: song.title,
+      subtitle: song.artistDisplayName,
+      selected: selected,
+      multiSelect: multiSelect,
+      isHighlighted: isCurrent,
       onTap: onTap,
       onLongPress: onLongPress,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(
-          children: [
-            if (multiSelect) ...[
-              Icon(
-                selected ? Icons.check_circle : Icons.circle_outlined,
-                size: 20,
-                color: selected
-                    ? theme.colorScheme.primary
-                    : theme.disabledColor,
-              ),
-              const SizedBox(width: 12),
-            ],
-            leading,
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    song.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: isCurrent
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    song.artistDisplayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (isPlaying)
-              Container(
-                margin: const EdgeInsets.only(left: 4),
-                child: PlayingBars(
-                  color: theme.colorScheme.primary,
-                  animating: true,
-                ),
-              ),
-          ],
-        ),
-      ),
+      onMore: onLongPress,
+      padding: EdgeInsets.zero,
     );
   }
 }

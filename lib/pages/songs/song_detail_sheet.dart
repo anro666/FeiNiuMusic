@@ -8,14 +8,17 @@ import 'package:flutter/material.dart';
 import '../../app/router/app_page_route.dart';
 import '../../app/services/feiniu/api_client.dart';
 import '../../app/services/feiniu/track_service.dart';
+import '../../app/services/feiniu/folder_service.dart';
 import '../../app/services/feiniu/transcode_service.dart';
 import '../../app/services/player/player_engine.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/settings_state.dart';
 import '../../app/state/song_state.dart';
 import '../../components/common/app_list_tile.dart';
+import '../../components/focus/tv_focusable.dart';
 import '../../components/dialog/app_dialog.dart';
 import '../../components/feedback/app_toast.dart';
+import '../library/folders_page.dart';
 import '../library/library_detail_pages.dart';
 import '../library/playlists_page.dart';
 import '../player/widgets/player_bottom_panel.dart';
@@ -28,7 +31,6 @@ class SongDetailSheet extends StatefulWidget {
   final VoidCallback? onDeleted;
   final ValueChanged<String>? onOpenArtist;
   final ValueChanged<String>? onOpenAlbum;
-  final VoidCallback? onOpenPlayerAppearanceSettings;
 
   /// 额外操作项（如「移出最近播放」），渲染在「添加到歌单」之后。
   /// 由调用方决定是否传，避免所有入口都显示。
@@ -48,7 +50,6 @@ class SongDetailSheet extends StatefulWidget {
     this.onDeleted,
     this.onOpenArtist,
     this.onOpenAlbum,
-    this.onOpenPlayerAppearanceSettings,
     this.extraActions,
     this.showPlayerControls = false,
   });
@@ -59,6 +60,7 @@ class SongDetailSheet extends StatefulWidget {
 
 class _SongDetailSheetState extends State<SongDetailSheet> {
   bool _deleting = false;
+  bool _openingFolder = false;
 
   @override
   void initState() {
@@ -123,6 +125,161 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
       await PlayerService.instance.setTranscodeOverride(
         selected as TranscodeFormat,
       );
+    }
+  }
+
+  Future<void> _showArtistPicker() async {
+    final names = splitArtists(widget.song.artistDisplayName);
+    if (names.isEmpty) return;
+
+    String? selectedName;
+    if (names.length == 1) {
+      selectedName = names.first;
+    } else {
+      selectedName = await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        builder: (context) {
+          final theme = Theme.of(context);
+          return Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: theme.scaffoldBackgroundColor,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+                      child: Text(
+                        '选择歌手',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    ...names.map((name) {
+                      final coverId = widget.song.artistCoverIdForName(name);
+                      final fallback = CircleAvatar(
+                        radius: 22,
+                        backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                        child: Icon(
+                          Icons.person_outline_rounded,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      );
+                      final avatar = coverId == null || coverId.isEmpty
+                          ? fallback
+                          : ClipOval(
+                              child: SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: CachedNetworkImage(
+                                  imageUrl: FeiNiuApiClient.instance.coverUrl(
+                                    coverId,
+                                    size: FeiNiuApiClient.coverRequestSize,
+                                    updatedAt: widget.song.artistUpdatedAtForName(name),
+                                  ),
+                                  httpHeaders:
+                                      FeiNiuApiClient.imageAuthHeaders(),
+                                  fit: BoxFit.cover,
+                                  fadeInDuration: Duration.zero,
+                                  fadeOutDuration: Duration.zero,
+                                  useOldImageOnUrlChange: true,
+                                  placeholder: (_, _) => fallback,
+                                  errorWidget: (_, _, _) => fallback,
+                                ),
+                              ),
+                            );
+                      return ListTile(
+                        autofocus: AppLayoutSettings.tvMode.value &&
+                            name == names.first,
+                        leading: avatar,
+                        title: Text(
+                          name,
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurface,
+                          ),
+                        ),
+                        onTap: () => Navigator.of(context).pop(name),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
+    if (selectedName == null || !mounted) return;
+
+    final nav = Navigator.of(context);
+    nav.pop();
+    final callback = widget.onOpenArtist;
+    if (callback != null) {
+      callback(selectedName);
+      return;
+    }
+
+    final guid = widget.song.artistGuidForName(selectedName);
+    if (guid != null) {
+      nav.push(
+        MaterialPageRoute(
+          builder: (_) => ArtistDetailPage(
+            artistName: selectedName!,
+            artistGuid: guid,
+          ),
+        ),
+      );
+    }
+  }
+
+  /// 优先使用歌曲对象和文件夹列表中的已有路径，未命中时再请求 metadata。
+  Future<void> _openSongFolder() async {
+    if (_openingFolder) return;
+    setState(() => _openingFolder = true);
+    try {
+      var path = widget.song.audioPath;
+      path ??= FeiNiuFolderService.instance.findCachedTrackPath(widget.song.id);
+      if (path == null || path.trim().isEmpty) {
+        final metadata = await FeiNiuApiClient.instance.getTrackMetadata(
+          widget.song.id,
+        );
+        path = metadata?.audioSpec?.path;
+      }
+      if (path == null || path.trim().isEmpty) {
+        throw Exception('未找到歌曲文件路径');
+      }
+      if (!mounted) return;
+      final separator = path.lastIndexOf('/');
+      final folderPath = separator <= 0 ? '/' : path.substring(0, separator);
+      final navigator = Navigator.of(context);
+      navigator.pop();
+      await navigator.push(
+        MaterialPageRoute(
+          builder: (_) => FoldersPage(initialPath: folderPath),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppToast.show(
+        context,
+        error.toString().replaceFirst('Exception: ', ''),
+        type: ToastType.error,
+      );
+    } finally {
+      if (mounted) setState(() => _openingFolder = false);
     }
   }
 
@@ -260,6 +417,19 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: '打开所在文件夹',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _openingFolder ? null : _openSongFolder,
+                      icon: _openingFolder
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.folder_open_rounded),
+                    ),
                   ],
                 ),
               ),
@@ -273,7 +443,8 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
               ],
               AppListTile(
                 leading: const Icon(Icons.queue_play_next),
-                title: '下一首播放',
+                title: '下首播放',
+                autofocus: !widget.showPlayerControls,
                 onTap: () async {
                   final api = FeiNiuApiClient.instance;
                   final streamUrl = api.baseUrl.isNotEmpty
@@ -288,7 +459,7 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
               ),
               AppListTile(
                 leading: const Icon(Icons.add_to_photos_outlined),
-                title: '添加到歌单',
+                title: '加到歌单',
                 onTap: () async {
                   await showAddToPlaylistDialog(context, songIds: [song.id]);
                   if (!context.mounted) return;
@@ -297,7 +468,7 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
               ),
               AppListTile(
                 leading: const Icon(Icons.edit_outlined),
-                title: '编辑歌曲信息',
+                title: '编辑歌曲',
                 onTap: () async {
                   final nav = Navigator.of(context);
                   nav.pop(); // 关闭详情 sheet
@@ -313,58 +484,21 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
               ),
               if (widget.extraActions != null) ...widget.extraActions!,
               AppListTile(
-                leading: Icon(
-                  Icons.delete_outline_rounded,
-                  color: theme.colorScheme.error,
-                ),
+                leading: const Icon(Icons.delete_outline_rounded),
                 title: '删除音乐',
-                titleColor: theme.colorScheme.error,
                 trailing: _deleting
-                    ? SizedBox(
+                    ? const SizedBox(
                         width: 18,
                         height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: theme.colorScheme.error,
-                        ),
+                        child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : null,
                 onTap: _deleting ? null : _showDeleteOptions,
               ),
-              if (widget.onOpenPlayerAppearanceSettings != null)
-                AppListTile(
-                  leading: const Icon(Icons.tune_rounded),
-                  title: '播放器界面设置',
-                  onTap: () {
-                    final nav = Navigator.of(context);
-                    nav.pop();
-                    widget.onOpenPlayerAppearanceSettings?.call();
-                  },
-                ),
               AppListTile(
                 leading: const Icon(Icons.person),
                 title: '歌手：$primaryArtist',
-                onTap: () {
-                  final nav = Navigator.of(context);
-                  nav.pop();
-                  final callback = widget.onOpenArtist;
-                  if (callback != null) {
-                    callback(primaryArtist);
-                  } else {
-                    // 未提供回调时自行导航（默认行为，供未传回调的调用点使用）
-                    final guid = song.firstArtistGuid;
-                    if (guid != null) {
-                      nav.push(
-                        MaterialPageRoute(
-                          builder: (_) => ArtistDetailPage(
-                            artistName: primaryArtist,
-                            artistGuid: guid,
-                          ),
-                        ),
-                      );
-                    }
-                  }
-                },
+                onTap: _showArtistPicker,
               ),
               if (canOpenAlbum)
                 AppListTile(
@@ -456,6 +590,9 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
         memCacheWidth: 52,
         memCacheHeight: 52,
         fit: BoxFit.cover,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
+        useOldImageOnUrlChange: true,
         placeholder: (_, _) => _coverPlaceholder(theme, song.title),
         errorWidget: (_, _, _) => _coverPlaceholder(theme, song.title),
       );
@@ -669,10 +806,10 @@ class _SleepTimerActionTile extends StatelessWidget {
     return ValueListenableBuilder<String?>(
       valueListenable: player.sleepTimerDisplayText,
       builder: (context, remaining, _) {
-        final isActive = remaining != null && remaining.isNotEmpty;
         return AppListTile(
           leading: const Icon(Icons.bedtime_outlined),
           title: '定时关闭',
+          autofocus: true,
           onTap: () {
             // 先关掉「更多」面板再打开定时面板，避免两层底部面板叠在一起。
             final navigator = Navigator.of(context);
@@ -697,7 +834,7 @@ class _DecoderTag extends StatelessWidget {
     final color = isMediaKit
         ? const Color(0xFF6750A4) // 紫：FFmpeg 软解
         : const Color(0xFF00897B); // 青绿：系统解码器
-    return InkWell(
+    final tag = InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
       child: Container(
@@ -716,6 +853,12 @@ class _DecoderTag extends StatelessWidget {
           ),
         ),
       ),
+    );
+    return TvFocusable(
+      enabled: AppLayoutSettings.tvMode.value && onTap != null,
+      borderRadius: BorderRadius.circular(6),
+      onActivate: onTap,
+      child: tag,
     );
   }
 }
@@ -738,6 +881,7 @@ class _DecoderPickerSheet extends StatelessWidget {
     Widget tile(EngineKind kind, String title, String subtitle, Color color) {
       final selected = kind == current;
       return AppListTile(
+        autofocus: kind == EngineKind.justAudio,
         leading: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
           color: selected ? color : secondaryTextColor,
@@ -833,6 +977,7 @@ class _TranscodeFormatPickerSheet extends StatelessWidget {
       required Color accent,
     }) {
       return AppListTile(
+        autofocus: choice == _TranscodeChoice.direct,
         leading: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
           color: selected ? accent : secondaryTextColor,
@@ -984,6 +1129,7 @@ class _SongDeleteSheet extends StatelessWidget {
               ),
             ),
             AppListTile(
+              autofocus: true,
               leading: const Icon(Icons.library_music_outlined),
               title: '仅从音乐库移除',
               subtitle: '保留 NAS 上的音频文件',

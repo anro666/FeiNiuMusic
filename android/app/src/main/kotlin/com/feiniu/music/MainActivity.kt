@@ -8,6 +8,9 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.graphics.Bitmap
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.audiofx.AudioEffect
 import android.graphics.Color
 import android.net.Uri
 import android.os.PowerManager
@@ -20,6 +23,7 @@ import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.github.proify.lyricon.lyric.model.LyricWord
 import io.github.proify.lyricon.lyric.model.RichLyricLine
@@ -29,6 +33,8 @@ import io.github.proify.lyricon.provider.LyriconProvider
 import com.feiniu.music.island.IslandLyricNotification
 import com.feiniu.music.island.shizuku.ShizukuManager
 import com.feiniu.music.track_change.OverlayTrackChange
+import com.feiniu.music.lyrics.FloatingLyricWord
+import com.feiniu.music.lyrics.OverlayFloatingLyrics
 import com.feiniu.music.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,9 +75,31 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        CrashRecorder.install(this)
         super.configureFlutterEngine(flutterEngine)
+        if (!flutterEngine.plugins.has(com.feiniu.music.p2p.P2pPlugin::class.java)) {
+            flutterEngine.plugins.add(com.feiniu.music.p2p.P2pPlugin())
+        }
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.feiniu.music/player_spectrum"
+        ).setStreamHandler(PlaybackSpectrum())
         if (!flutterEngine.plugins.has(CastNetworkPlugin::class.java)) {
             flutterEngine.plugins.add(CastNetworkPlugin())
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.feiniu.music/audio_diagnostics"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAudioDiagnostics" -> {
+                    val audioSessionId =
+                        call.argument<Number>("audioSessionId")?.toInt() ?: 0
+                    result.success(getAudioDiagnostics(audioSessionId))
+                }
+                else -> result.notImplemented()
+            }
         }
 
         MethodChannel(
@@ -136,6 +164,45 @@ class MainActivity : AudioServiceActivity() {
             when (call.method) {
                 "getAndroidSdkInt" -> {
                     result.success(Build.VERSION.SDK_INT)
+                }
+                "getAudioEffectAvailability" -> {
+                    result.success(
+                        mapOf(
+                            "systemEqualizer" to canResolveSystemEqualizer(),
+                            "miSound" to canResolveAudioEffectIntent(
+                                "intent:#Intent;launchFlags=0x10100000;extendedLaunchFlags=0x4;component=com.miui.misound/.HeadsetSettingsActivity;end"
+                            )
+                        )
+                    )
+                }
+                "openSystemEqualizer" -> {
+                    val audioSessionId =
+                        call.argument<Number>("audioSessionId")?.toInt() ?: 0
+                    result.success(openSystemEqualizer(audioSessionId))
+                }
+                "openMiSound" -> {
+                    result.success(
+                        openAudioEffectIntent(
+                            "intent:#Intent;launchFlags=0x10100000;extendedLaunchFlags=0x4;component=com.miui.misound/.HeadsetSettingsActivity;end"
+                        )
+                    )
+                }
+                "takeLastExitReport" -> {
+                    val appContext = applicationContext
+                    Thread {
+                        val report = CrashRecorder.takeLastExitReport(appContext)
+                        runOnUiThread { result.success(report) }
+                    }.start()
+                }
+                "readLogcat" -> {
+                    val appContext = applicationContext
+                    Thread {
+                        val current = CrashRecorder.readLogcat()
+                        val launch = CrashRecorder.launchLogcat(appContext)
+                        runOnUiThread {
+                            result.success(mapOf("launch" to launch, "current" to current))
+                        }
+                    }.start()
                 }
                 "saveToDownloads" -> {
                     val sourcePath = call.argument<String>("sourcePath")
@@ -203,6 +270,7 @@ class MainActivity : AudioServiceActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "isTvDevice" -> result.success(isTvDevice())
+                "getDeviceProfile" -> result.success(deviceProfile())
                 else -> result.notImplemented()
             }
         }
@@ -288,6 +356,39 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+        val floatingLyricsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.feiniu.music/floating_lyrics"
+        )
+        floatingLyrics.onClose = { floatingLyricsChannel.invokeMethod("closed", null) }
+        floatingLyricsChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    val currentLine = call.argument<String>("currentLine") ?: ""
+                    val nextLine = call.argument<String>("nextLine") ?: ""
+                    val textColor = call.argument<Number>("textColor")?.toInt() ?: Color.WHITE
+                    val fontSize = call.argument<Number>("fontSize")?.toFloat() ?: 18f
+                    val words = (call.argument<List<*>>("words") ?: emptyList<Any>()).mapNotNull { item ->
+                        val word = item as? Map<*, *> ?: return@mapNotNull null
+                        val text = word["text"] as? String ?: return@mapNotNull null
+                        val startMs = (word["startMs"] as? Number)?.toLong() ?: return@mapNotNull null
+                        val endMs = (word["endMs"] as? Number)?.toLong() ?: return@mapNotNull null
+                        FloatingLyricWord(text, startMs, endMs)
+                    }
+                    val positionMs = call.argument<Number>("positionMs")?.toLong() ?: 0L
+                    floatingLyrics.update(currentLine, nextLine, textColor, fontSize, words, positionMs)
+                    result.success(null)
+                }
+                "hide" -> {
+                    floatingLyrics.hide()
+                    result.success(null)
+                }
+                "hasOverlayPermission" -> result.success(floatingLyrics.hasOverlayPermission())
+                "openOverlaySettings" -> result.success(floatingLyrics.openOverlaySettings())
+                else -> result.notImplemented()
+            }
+        }
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.feiniu.music/track_change_overlay"
@@ -403,6 +504,65 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    private fun canResolveSystemEqualizer(): Boolean {
+        return try {
+            Intent("android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL")
+                .resolveActivity(packageManager) != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun canResolveAudioEffectIntent(uri: String): Boolean {
+        return try {
+            val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+            intent.resolveActivity(packageManager) != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun openSystemEqualizer(audioSessionId: Int): Boolean {
+        // Android 官方通用音效控制面板入口。不要绑定 MusicFX 等厂商组件：
+        // 不同 ROM 可以由不同 Activity 实现同一个标准 Action。
+        val intent = Intent(
+            "android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL"
+        ).apply {
+            if (audioSessionId > 0) {
+                putExtra("android.media.extra.AUDIO_SESSION", audioSessionId)
+            }
+            putExtra("android.media.extra.CONTENT_TYPE", 0) // CONTENT_TYPE_MUSIC
+        }
+        return try {
+            // AudioEffect 官方文档要求使用 startActivityForResult，
+            // 以便控制面板识别调用应用并按应用保存音效设置。
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, 0xEA01)
+            true
+        } catch (error: Throwable) {
+            android.util.Log.w(
+                "MainActivity",
+                "系统未提供可用的通用音效控制面板，sessionId=$audioSessionId",
+                error
+            )
+            false
+        }
+    }
+
+    private fun openAudioEffectIntent(uri: String): Boolean {
+        return try {
+            val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+            if (intent.resolveActivity(packageManager) == null) {
+                false
+            } else {
+                startActivity(intent)
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun releaseCastWakeLock() {
         castWakeLock?.let { if (it.isHeld) it.release() }
         castWakeLock = null
@@ -426,6 +586,10 @@ class MainActivity : AudioServiceActivity() {
 
     private val overlayTrackChange: OverlayTrackChange by lazy {
         OverlayTrackChange(applicationContext)
+    }
+
+    private val floatingLyrics: OverlayFloatingLyrics by lazy {
+        OverlayFloatingLyrics(applicationContext)
     }
 
     /** Shizuku 授权探测作用域（后台协程，避免阻塞主线程导致授权时闪退）。 */
@@ -456,6 +620,21 @@ class MainActivity : AudioServiceActivity() {
             android.util.Log.w("MainActivity", "打开息屏通知设置失败", e)
             false
         }
+    }
+
+    /** 设备性能档案：供 Dart 侧判定是否默认开启「流畅模式」。 */
+    private fun deviceProfile(): Map<String, Any> {
+        val activityManager =
+            getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memoryInfo = android.app.ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        return mapOf(
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "isLowRamDevice" to activityManager.isLowRamDevice,
+            "totalMemBytes" to memoryInfo.totalMem,
+            "memoryClassMb" to activityManager.memoryClass,
+            "is64Bit" to Build.SUPPORTED_64_BIT_ABIS.isNotEmpty(),
+        )
     }
 
     /** 是否为 Android TV 设备：uiMode 类型为 TELEVISION，或设备声明 LEANBACK 特性。 */
@@ -873,6 +1052,56 @@ class MainActivity : AudioServiceActivity() {
         val manager =
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.cancel(notificationId)
+    }
+
+    private fun getAudioDiagnostics(audioSessionId: Int): Map<String, Any?> {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { device ->
+            mapOf(
+                "id" to device.id,
+                "type" to device.type,
+                "typeName" to audioDeviceTypeName(device.type),
+                "productName" to device.productName.toString()
+            )
+        }
+        val effects = try {
+            AudioEffect.queryEffects()?.map { effect ->
+                mapOf(
+                    "name" to effect.name,
+                    "implementor" to effect.implementor,
+                    "type" to effect.type.toString(),
+                    "uuid" to effect.uuid.toString(),
+                    "connectMode" to effect.connectMode
+                )
+            } ?: emptyList()
+        } catch (error: Throwable) {
+            listOf(mapOf("queryError" to (error.message ?: error.javaClass.simpleName)))
+        }
+        return mapOf(
+            "audioSessionId" to audioSessionId,
+            "availableOutputs" to outputs,
+            "availableEffects" to effects
+        )
+    }
+
+    private fun audioDeviceTypeName(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "built-in-earpiece"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "built-in-speaker"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired-headset"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired-headphones"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth-sco"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bluetooth-a2dp"
+        AudioDeviceInfo.TYPE_HDMI -> "hdmi"
+        AudioDeviceInfo.TYPE_USB_DEVICE -> "usb-device"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "usb-headset"
+        AudioDeviceInfo.TYPE_DOCK -> "dock"
+        AudioDeviceInfo.TYPE_LINE_ANALOG -> "analog-line"
+        AudioDeviceInfo.TYPE_LINE_DIGITAL -> "digital-line"
+        AudioDeviceInfo.TYPE_AUX_LINE -> "aux-line"
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> "ble-headset"
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "ble-speaker"
+        AudioDeviceInfo.TYPE_BLE_BROADCAST -> "ble-broadcast"
+        else -> "other"
     }
 
     private fun ensureNotificationChannel() {

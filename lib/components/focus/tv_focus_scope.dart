@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOffstage, RenderOpacity;
 
 import '../../app/router/app_router.dart';
 import '../../app/utils/app_navigator.dart';
@@ -26,6 +29,7 @@ class TvFocusScope extends StatefulWidget {
 }
 
 class _TvFocusScopeState extends State<TvFocusScope> {
+  final FocusScopeNode _tvFocusScope = FocusScopeNode(debugLabel: 'TV remote navigation');
   @override
   void initState() {
     super.initState();
@@ -33,6 +37,9 @@ class _TvFocusScopeState extends State<TvFocusScope> {
     // 强制传统模式让主题 focusColor 在所有设备上渲染。
     FocusManager.instance.highlightStrategy =
         FocusHighlightStrategy.alwaysTraditional;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusFirstIfNeeded();
+    });
   }
 
   @override
@@ -40,6 +47,7 @@ class _TvFocusScopeState extends State<TvFocusScope> {
     // 退出 TV 模式时复位为 touch 策略，避免手机端残留传统焦点高亮。
     FocusManager.instance.highlightStrategy =
         FocusHighlightStrategy.alwaysTouch;
+    _tvFocusScope.dispose();
     super.dispose();
   }
 
@@ -53,7 +61,10 @@ class _TvFocusScopeState extends State<TvFocusScope> {
         if (!seen.add(d)) continue;
         if (d.canRequestFocus && !d.skipTraversal && d.context != null) {
           final ro = d.context!.findRenderObject();
-          if (ro is RenderBox && ro.hasSize && ro.attached) {
+          if (ro is RenderBox &&
+              ro.hasSize &&
+              ro.attached &&
+              _isVisible(ro)) {
             final global = ro.localToGlobal(Offset.zero);
             result.add((
               d,
@@ -67,6 +78,17 @@ class _TvFocusScopeState extends State<TvFocusScope> {
 
     walk(FocusManager.instance.rootScope);
     return result;
+  }
+
+  bool _isVisible(RenderObject renderObject) {
+    RenderObject? current = renderObject;
+    while (current != null) {
+      if (current is RenderOffstage && current.offstage) return false;
+      if (current is RenderOpacity && current.opacity == 0) return false;
+      final parent = current.parent;
+      current = parent is RenderObject ? parent : null;
+    }
+    return true;
   }
 
   /// 在当前焦点沿 [dir] 方向找最近的可聚焦目标。
@@ -127,14 +149,37 @@ class _TvFocusScopeState extends State<TvFocusScope> {
     return (a0 - 4) <= b1 && (b0 - 4) <= a1;
   }
 
+  void _focusFirstIfNeeded() {
+    final current = FocusManager.instance.primaryFocus;
+    if (current != null &&
+        current != FocusManager.instance.rootScope &&
+        current is! FocusScopeNode) {
+      return;
+    }
+    final all = _collectFocusable()
+      ..sort((a, b) {
+        final vertical = a.$2.top.compareTo(b.$2.top);
+        return vertical != 0 ? vertical : a.$2.left.compareTo(b.$2.left);
+      });
+    if (all.isNotEmpty) _focusAndReveal(all.first.$1);
+  }
+
   void _moveOrEdge(TraversalDirection dir) {
     final current = FocusManager.instance.primaryFocus;
-    if (current == null) return;
+    if (current == null ||
+        current == FocusManager.instance.rootScope ||
+        current is FocusScopeNode) {
+      _focusFirstIfNeeded();
+      return;
+    }
     final target = _moveFocus(current, dir);
     if (target != null) {
       _focusAndReveal(target);
       return;
     }
+    // 当前视口没有更多已构建的焦点项时，先滚动最近的同轴列表，再聚焦新构建的项目。
+    if (_scrollForFocus(current, dir)) return;
+
     // 移不动 → 边缘动作
     if (dir == TraversalDirection.left) {
       final leftmost = _focusLeftmost();
@@ -143,6 +188,55 @@ class _TvFocusScopeState extends State<TvFocusScope> {
     } else if (dir == TraversalDirection.right) {
       AppNavigator.pushNamed(AppRoutes.player);
     }
+  }
+
+  /// 当前方向没有已构建的焦点目标时，滚动最近的同轴列表以构建下一批项目。
+  /// 返回 true 表示已发起滚动；滚动完成后重新计算焦点目标。
+  bool _scrollForFocus(FocusNode current, TraversalDirection dir) {
+    final context = current.context;
+    if (context == null || !context.mounted) return false;
+    final isVertical = dir == TraversalDirection.up ||
+        dir == TraversalDirection.down;
+    final scrollable = Scrollable.maybeOf(
+      context,
+      axis: isVertical ? Axis.vertical : Axis.horizontal,
+    );
+    if (scrollable == null) return false;
+
+    final position = scrollable.position;
+
+    final screenDirection = switch (dir) {
+      TraversalDirection.up || TraversalDirection.left => -1.0,
+      TraversalDirection.down || TraversalDirection.right => 1.0,
+    };
+    final pixelDirection = switch (position.axisDirection) {
+      AxisDirection.down || AxisDirection.right => screenDirection,
+      AxisDirection.up || AxisDirection.left => -screenDirection,
+    };
+    final delta = pixelDirection * position.viewportDimension * 0.65;
+    final targetOffset =
+        (position.pixels + delta)
+            .clamp(position.minScrollExtent, position.maxScrollExtent)
+            .toDouble();
+    if ((targetOffset - position.pixels).abs() < 1) return false;
+
+    unawaited(
+      position
+          .animateTo(
+            targetOffset,
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+          )
+          .then((_) {
+            if (!mounted) return;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              final target = _moveFocus(current, dir);
+              if (target != null) _focusAndReveal(target);
+            });
+          }),
+    );
+    return true;
   }
 
   /// 聚焦 [node] 并把它滚入视野。
@@ -185,9 +279,11 @@ class _TvFocusScopeState extends State<TvFocusScope> {
   Widget build(BuildContext context) {
     return Shortcuts(
       shortcuts: buildTvShortcuts(),
-      child: FocusTraversalGroup(
-        policy: ReadingOrderTraversalPolicy(),
-        child: TvRemoteActions(
+      child: FocusScope(
+        node: _tvFocusScope,
+        child: FocusTraversalGroup(
+          policy: ReadingOrderTraversalPolicy(),
+          child: TvRemoteActions(
           // TV 方向键：纯几何移动。移不动时左边缘聚焦侧边栏、右边缘开播放页。
           // 输入框/滑块有更内层的 Shortcuts，聚焦时会先处理方向键，不会触发这里。
           child: Actions(
@@ -202,6 +298,7 @@ class _TvFocusScopeState extends State<TvFocusScope> {
               ),
             },
             child: widget.child,
+          ),
           ),
         ),
       ),

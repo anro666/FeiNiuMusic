@@ -82,7 +82,7 @@ class _CacheSettingsPageState extends State<CacheSettingsPage>
   Future<int> _getLyricsCacheSize() async {
     try {
       final dir = await getApplicationSupportDirectory();
-      return _dirSize(Directory(p.join(dir.path, 'lyrics')));
+      return await _dirSize(Directory(p.join(dir.path, 'lyrics')));
     } catch (_) {
       return 0;
     }
@@ -217,7 +217,7 @@ class _CacheSettingsPageState extends State<CacheSettingsPage>
     return '${size.toStringAsFixed(2)} ${suffixes[i]}';
   }
 
-  String _formatGb(int mb) => '${(mb / 1024).toStringAsFixed(1)} GB';
+  String _formatGb(int mb) => '${mb ~/ 1024} GB';
 
   @override
   Widget build(BuildContext context) {
@@ -269,7 +269,7 @@ class _CacheSettingsPageState extends State<CacheSettingsPage>
                   subtitle: _loading.value
                       ? '计算中...'
                       : '已缓存: ${_formatSize(_streamCacheSize.value)} / '
-                            '上限 ${_formatGb(AppCacheSettings.cacheLimitMb.value)}',
+                            '上限 ${AppCacheSettings.cacheLimitMb.value == 0 ? '无上限' : _formatGb(AppCacheSettings.cacheLimitMb.value)}',
                   trailing: const Icon(Icons.audiotrack_outlined),
                   onTap: _loading.value ? null : _clearStreamCache,
                 ),
@@ -280,17 +280,29 @@ class _CacheSettingsPageState extends State<CacheSettingsPage>
               children: [
                 ValueListenableBuilder<int>(
                   valueListenable: AppCacheSettings.cacheLimitMb,
-                  builder: (_, limitMb, _) => AppSettingSlider(
-                    title: '缓存上限',
-                    value: limitMb.toDouble(),
-                    min: 256,
-                    max: 5120,
-                    divisions: 19,
-                    valueText: _formatGb(limitMb),
-                    description: '超出上限时自动清理最旧的缓存。默认 1GB。',
-                    onChanged: (v) =>
-                        AppCacheSettings.setCacheLimitMb(v.round()),
-                  ),
+                  builder: (_, limitMb, _) {
+                    // 1GB–20GB 每档递增 1GB，最右侧额外一档代表无上限。
+                    final sliderValue = limitMb == 0
+                        ? 20.0
+                        : ((limitMb / 1024).round() - 1)
+                            .clamp(0, 19)
+                            .toDouble();
+                    return AppSettingSlider(
+                      title: '缓存上限',
+                      value: sliderValue,
+                      min: 0,
+                      max: 20,
+                      divisions: 20,
+                      valueText: limitMb == 0 ? '无上限' : _formatGb(limitMb),
+                      description: '每档递增 1GB，可设置 1GB–20GB；滑到最右侧为无上限。默认 1GB。',
+                      onChanged: (v) {
+                        final index = v.round();
+                        AppCacheSettings.setCacheLimitMb(
+                          index >= 20 ? 0 : (index + 1) * 1024,
+                        );
+                      },
+                    );
+                  },
                 ),
                 ValueListenableBuilder<bool>(
                   valueListenable: AppCacheSettings.precacheNextSong,

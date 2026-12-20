@@ -199,6 +199,8 @@ class BackendMatchClient {
   static const String _matchRefreshAlbumCoversPath =
       '/music/api/v1/match/refresh-album-covers';
   static const String _playlistImportPath = '/music/api/v1/playlist/import';
+  static const String _playlistRefreshMissingPath =
+      '/music/api/v1/playlist/refresh-missing';
 
   Dio _dio = Dio(
     BaseOptions(
@@ -234,7 +236,7 @@ class BackendMatchClient {
     try {
       final response = await _dio.get<Map<String, dynamic>>(
         '$base$_sourcesPath',
-        options: Options(headers: _authHeaders()),
+        options: Options(headers: await _authHeaders()),
       );
       data = response.data ?? const {};
     } on DioException catch (e) {
@@ -275,7 +277,7 @@ class BackendMatchClient {
           'pageSize': pageSize,
         },
         options: Options(
-          headers: {..._authHeaders(), 'Content-Type': 'application/json'},
+          headers: {...await _authHeaders(), 'Content-Type': 'application/json'},
         ),
       );
       data = response.data ?? const {};
@@ -331,7 +333,7 @@ class BackendMatchClient {
           'pageSize': pageSize,
         },
         options: Options(
-          headers: {..._authHeaders(), 'Content-Type': 'application/json'},
+          headers: {...await _authHeaders(), 'Content-Type': 'application/json'},
         ),
       );
       data = response.data ?? const {};
@@ -395,7 +397,7 @@ class BackendMatchClient {
             'filterRules': filterRules,
         },
         options: Options(
-          headers: {..._authHeaders(), 'Content-Type': 'application/json'},
+          headers: {...await _authHeaders(), 'Content-Type': 'application/json'},
         ),
       );
       data = response.data ?? const {};
@@ -450,7 +452,7 @@ class BackendMatchClient {
           if (lyricOptions != null) 'lyricOptions': lyricOptions,
         },
         options: Options(
-          headers: {..._authHeaders(), 'Content-Type': 'application/json'},
+          headers: {...await _authHeaders(), 'Content-Type': 'application/json'},
           // 多选匹配同样逐首处理，等待完整批次结果。
           sendTimeout: const Duration(minutes: 1),
           receiveTimeout: const Duration(minutes: 10),
@@ -498,7 +500,7 @@ class BackendMatchClient {
         '$base$path',
         data: body,
         options: Options(
-          headers: {..._authHeaders(), 'Content-Type': 'application/json'},
+          headers: {...await _authHeaders(), 'Content-Type': 'application/json'},
           // 批量刷新遍历全部歌曲/歌手，非常慢，需长超时（默认 30s 会超时）
           sendTimeout: const Duration(minutes: 1),
           receiveTimeout: const Duration(minutes: 10),
@@ -557,7 +559,7 @@ class BackendMatchClient {
         '$base$_playlistImportPath',
         data: {'url': url},
         options: Options(
-          headers: {..._authHeaders(), 'Content-Type': 'application/json'},
+          headers: {...await _authHeaders(), 'Content-Type': 'application/json'},
           sendTimeout: const Duration(minutes: 1),
           receiveTimeout: const Duration(minutes: 5),
         ),
@@ -573,12 +575,47 @@ class BackendMatchClient {
     return payload is Map<String, dynamic> ? payload : const {};
   }
 
-  Map<String, String> _authHeaders() {
-    final api = FeiNiuApiClient.instance;
+
+  /// 刷新指定歌单中的失效歌曲，将唯一匹配到的占位曲目重新关联到真实曲目。
+  Future<Map<String, int>> refreshMissingPlaylistTracks(
+    String playlistGuid,
+  ) async {
+    final base = baseUrl;
+    if (base == null) throw StateError('未配置服务器地址');
+    final Map<String, dynamic> data;
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '$base$_playlistRefreshMissingPath',
+        data: {'playlistGuid': playlistGuid},
+        options: Options(
+          headers: {...await _authHeaders(), 'Content-Type': 'application/json'},
+          sendTimeout: const Duration(minutes: 1),
+          receiveTimeout: const Duration(minutes: 5),
+        ),
+      );
+      data = response.data ?? const {};
+    } on DioException catch (e) {
+      throw Exception(companionErrorText(e));
+    }
+    if (data['code'] != 0) {
+      throw Exception(data['msg'] as String? ?? '刷新失效歌曲失败');
+    }
+    final payload = data['data'];
+    if (payload is! Map<String, dynamic>) {
+      throw const FormatException('刷新失效歌曲响应格式错误');
+    }
+    int value(String key) => (payload[key] as num?)?.toInt() ?? 0;
     return {
-      'X-API-Key': api.token,
-      // 中继模式下需携带 mode=relay cookie(与主 API 一致)
-      if (api.relayMode) 'Cookie': 'mode=relay',
+      'total': value('total'),
+      'matched': value('matched'),
+      'ambiguous': value('ambiguous'),
+      'unmatched': value('unmatched'),
+      'cleaned': value('cleaned'),
+      'retained': value('retained'),
     };
+  }
+
+  Future<Map<String, String>> _authHeaders() {
+    return FeiNiuApiClient.instance.companionAuthHeaders();
   }
 }

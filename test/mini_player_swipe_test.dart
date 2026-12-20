@@ -21,18 +21,59 @@ void main() {
     PlayerService.instance.currentSong.value = null;
   });
 
-  Widget buildBar({double width = 360}) {
+  Widget buildBar({
+    double width = 360,
+    VoidCallback? onOpenPlayer,
+    WidgetBuilder? drawerPageBuilder,
+  }) {
     return MaterialApp(
       home: Scaffold(
         body: Center(
           child: SizedBox(
             width: width,
-            child: MiniPlayerBar(),
+            child: MiniPlayerBar(
+              onOpenPlayer: onOpenPlayer,
+              drawerPageBuilder: drawerPageBuilder,
+            ),
           ),
         ),
       ),
     );
   }
+
+  testWidgets('上滑底部播放器跟手展开播放页抽屉', (tester) async {
+    var opened = 0;
+    await tester.pumpWidget(
+      buildBar(
+        onOpenPlayer: () => opened++,
+        drawerPageBuilder: (_) => const Center(child: Text('抽屉播放页')),
+      ),
+    );
+
+    // 80px 在测试屏幕高度下不足以达到抽屉吸附阈值；使用超过阈值的拖动距离。
+    await tester.drag(find.byType(MiniPlayerBar), const Offset(0, -160));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(opened, 0);
+    expect(find.text('抽屉播放页'), findsOneWidget);
+  });
+
+  testWidgets('下滑底部播放器不打开播放界面', (tester) async {
+    var opened = 0;
+    await tester.pumpWidget(
+      buildBar(
+        onOpenPlayer: () => opened++,
+        drawerPageBuilder: (_) => const Center(child: Text('抽屉播放页')),
+      ),
+    );
+
+    await tester.drag(find.byType(MiniPlayerBar), const Offset(0, 80));
+    // 不使用 pumpAndSettle：播放器子组件可能存在持续动画。
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(opened, 0);
+    expect(find.text('抽屉播放页'), findsNothing);
+  });
 
   testWidgets('右滑浮现「上一曲」提示', (tester) async {
     await tester.pumpWidget(buildBar());
@@ -81,7 +122,6 @@ void main() {
   });
 
   testWidgets('高斯模糊层不被缓存，避免桌面窗口变换时播放栏重影', (tester) async {
-    AppGlassSettings.liquidGlassEnabled.value = false;
     AppBackgroundSettings.panelBlurEnabled.value = true;
     AppBackgroundSettings.panelBlurStrength.value = 20;
 

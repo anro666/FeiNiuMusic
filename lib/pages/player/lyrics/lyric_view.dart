@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_lyric/core/lyric_controller.dart';
 import 'package:flutter_lyric/core/lyric_style.dart';
 import 'package:flutter_lyric/widgets/lyric_view.dart' as fl;
@@ -9,8 +10,10 @@ import '../../../app/services/lyrics/lyrics_service.dart';
 import '../../../app/services/lyrics/lyrics_view_colors.dart';
 import '../../../app/services/player_service.dart';
 import '../../../app/state/settings_state.dart';
+import '../../../app/state/settings_layout_state.dart';
 import '../../../app/tv/tv_layout.dart';
 import '../../../components/index.dart';
+import '../../../components/focus/tv_focusable.dart';
 import '../widgets/player_bottom_panel.dart';
 import 'widgets/lyrics_actions_bar.dart';
 import 'widgets/lyrics_drag_to_seek.dart';
@@ -50,15 +53,11 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
   static const String _prefsInactiveColor = 'lyrics_view_inactive_color';
   static const String _prefsActiveColor = 'lyrics_view_active_color';
   static const String _prefsHighlightColor = 'lyrics_view_highlight_color';
-  static const String _prefsMiniEnabled = 'mini_lyrics_enabled';
-  static const String _prefsMiniAlignment = 'mini_lyrics_alignment';
 
   late final _showTranslation = createSignal(true);
   late final _dragLyrics = createSignal(true);
   late final _dragSeek = createSignal(true);
   late final _forceKaraoke = createSignal(false);
-  late final _miniEnabled = createSignal(true);
-  late final _miniAlignment = createSignal('center');
   late final _fontSize = createSignal(16.0);
   late final _activeFontSize = createSignal(20.0);
   late final _fontFamily = createSignal('');
@@ -128,8 +127,6 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
     _dragLyrics.value = prefs.getBool(_prefsDragLyrics) ?? legacyDrag ?? true;
     _dragSeek.value = prefs.getBool(_prefsDragSeek) ?? legacyDrag ?? true;
     _forceKaraoke.value = prefs.getBool(_prefsForceKaraoke) ?? false;
-    _miniEnabled.value = prefs.getBool(_prefsMiniEnabled) ?? true;
-    _miniAlignment.value = prefs.getString(_prefsMiniAlignment) ?? 'center';
     _fontSize.value = prefs.getDouble(_prefsFontSize) ?? 16;
     _activeFontSize.value = prefs.getDouble(_prefsActiveFontSize) ?? 20;
     _fontFamily.value = prefs.getString(_prefsFontFamily) ?? '';
@@ -185,27 +182,17 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
     );
   }
 
-  TextAlign _lineTextAlign() {
-    switch (_alignment.value) {
-      case 'left':
-        return TextAlign.left;
-      case 'right':
-        return TextAlign.right;
-      default:
-        return TextAlign.center;
-    }
-  }
+  TextAlign _lineTextAlign() => switch (_alignment.value) {
+    'left' => TextAlign.left,
+    'right' => TextAlign.right,
+    _ => TextAlign.center,
+  };
 
-  CrossAxisAlignment _contentAlignment() {
-    switch (_alignment.value) {
-      case 'left':
-        return CrossAxisAlignment.start;
-      case 'right':
-        return CrossAxisAlignment.end;
-      default:
-        return CrossAxisAlignment.center;
-    }
-  }
+  CrossAxisAlignment _contentAlignment() => switch (_alignment.value) {
+    'left' => CrossAxisAlignment.start,
+    'right' => CrossAxisAlignment.end,
+    _ => CrossAxisAlignment.center,
+  };
 
   void _openLyricsSettingsSheet() {
     showModalBottomSheet<void>(
@@ -232,8 +219,6 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
                 final dragLyrics = _dragLyrics.value;
                 final dragSeek = _dragSeek.value;
                 final forceKaraoke = _forceKaraoke.value;
-                final miniEnabled = _miniEnabled.value;
-                final miniAlignment = _miniAlignment.value;
                 final inactiveColorValue = _inactiveColorValue.value;
                 final activeColorValue = _activeColorValue.value;
                 final highlightColorValue = _highlightColorValue.value;
@@ -467,59 +452,6 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
-                        AppSettingSection(
-                          title: '三行歌词',
-                          showDividers: false,
-                          children: [
-                            AppSettingSwitchTile(
-                              title: '显示三行歌词',
-                              value: miniEnabled,
-                              onChanged: (v) {
-                                _miniEnabled.value = v;
-                                _setPrefBool(_prefsMiniEnabled, v);
-                              },
-                            ),
-                            if (miniEnabled)
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  4,
-                                  16,
-                                  12,
-                                ),
-                                child: SizedBox(
-                                  width: double.infinity,
-                                  child: SegmentedButton<String>(
-                                    segments: const [
-                                      ButtonSegment(
-                                        value: 'left',
-                                        label: Text('居左'),
-                                        icon: Icon(Icons.format_align_left),
-                                      ),
-                                      ButtonSegment(
-                                        value: 'center',
-                                        label: Text('居中'),
-                                        icon: Icon(Icons.format_align_center),
-                                      ),
-                                      ButtonSegment(
-                                        value: 'right',
-                                        label: Text('居右'),
-                                        icon: Icon(Icons.format_align_right),
-                                      ),
-                                    ],
-                                    selected: {miniAlignment},
-                                    onSelectionChanged: (selection) {
-                                      final v = selection.first;
-                                      _miniAlignment.value = v;
-                                      _setPrefString(_prefsMiniAlignment, v);
-                                    },
-                                    showSelectedIcon: false,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
                       ],
                     ),
                   ),
@@ -585,28 +517,11 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
         return Column(
           children: [
             Expanded(
-              // 上下边缘渐隐遮罩：fadeEdges 关闭时全白（dstIn 无效果），
-              // 开启时上下各约 22% 高度淡出，歌词滑出边界不被硬截断。
-              child: ShaderMask(
-                blendMode: BlendMode.dstIn,
-                shaderCallback: (rect) => LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: const [0.0, 0.22, 0.78, 1.0],
-                  colors: widget.fadeEdges
-                      ? const [
-                          Colors.transparent,
-                          Colors.white,
-                          Colors.white,
-                          Colors.transparent,
-                        ]
-                      : const [
-                          Colors.white,
-                          Colors.white,
-                          Colors.white,
-                          Colors.white,
-                        ],
-                ).createShader(rect),
+              child: _LyricEdgeFade(
+                // 流畅模式不做渐隐：ShaderMask 在歌词滚动时每帧离屏合成。
+                enabled:
+                    widget.fadeEdges &&
+                    !AppPerformanceSettings.streamlinedMode.value,
                 child: LyricsDragToSeek(
                   enabled: dragLyrics,
                   player: player,
@@ -737,6 +652,8 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
                     return Stack(
                       children: [
                         fl.LyricView(
+                          // 仅在右侧歌词页自己的对齐设置变化时重建布局。
+                          key: ValueKey(_alignment.value),
                           controller: lyrics.controller,
                           style: style,
                         ),
@@ -767,6 +684,9 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
                                             color: activeColor,
                                             fontSize: 15,
                                             fontWeight: FontWeight.w500,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
                                           ),
                                         ),
                                       if (showDetails) const SizedBox(width: 8),
@@ -782,22 +702,35 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
                                       ),
                                       if (showDetails) const SizedBox(width: 8),
                                       if (showDetails && dragSeek)
-                                        GestureDetector(
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: () {
-                                            if (index < 0 ||
-                                                index >= m.lines.length) {
-                                              return;
+                                        Builder(
+                                          builder: (context) {
+                                            void seekToLine() {
+                                              if (index < 0 ||
+                                                  index >= m.lines.length) {
+                                                return;
+                                              }
+                                              final start = m.lines[index].start;
+                                              lyrics.controller.stopSelection();
+                                              player.seek(start);
                                             }
-                                            final start = m.lines[index].start;
-                                            lyrics.controller.stopSelection();
-                                            player.seek(start);
+
+                                            final button = GestureDetector(
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: seekToLine,
+                                              child: Icon(
+                                                Icons.play_arrow_rounded,
+                                                size: 32,
+                                                color: activeColor,
+                                              ),
+                                            );
+                                            return AppLayoutSettings.tvMode.value
+                                                ? TvFocusable(
+                                                    borderRadius: BorderRadius.circular(8),
+                                                    onActivate: seekToLine,
+                                                    child: button,
+                                                  )
+                                                : button;
                                           },
-                                          child: Icon(
-                                            Icons.play_arrow_rounded,
-                                            size: 32,
-                                            color: activeColor,
-                                          ),
                                         ),
                                     ],
                                   );
@@ -982,7 +915,7 @@ class _LyricsColorPickerDialogState extends State<_LyricsColorPickerDialog> {
               LayoutBuilder(
                 builder: (context, constraints) {
                   final size = constraints.maxWidth;
-                  return GestureDetector(
+                  final picker = GestureDetector(
                     onPanDown: (details) =>
                         _updateSaturationValue(details.localPosition, size),
                     onPanUpdate: (details) =>
@@ -1021,6 +954,38 @@ class _LyricsColorPickerDialogState extends State<_LyricsColorPickerDialog> {
                         ),
                       ],
                     ),
+                  );
+                  if (!AppLayoutSettings.tvMode.value) return picker;
+                  return TvFocusable(
+                    borderRadius: BorderRadius.circular(8),
+                    onActivate: () {},
+                    onDirectionalKey: (key) {
+                      setState(() {
+                        _hsv = _hsv
+                            .withSaturation(
+                              (_hsv.saturation +
+                                      (key == LogicalKeyboardKey.arrowRight
+                                          ? 0.02
+                                          : key == LogicalKeyboardKey.arrowLeft
+                                              ? -0.02
+                                              : 0))
+                                  .clamp(0.0, 1.0)
+                                  .toDouble(),
+                            )
+                            .withValue(
+                              (_hsv.value +
+                                      (key == LogicalKeyboardKey.arrowUp
+                                          ? 0.02
+                                          : key == LogicalKeyboardKey.arrowDown
+                                              ? -0.02
+                                              : 0))
+                                  .clamp(0.0, 1.0)
+                                  .toDouble(),
+                            );
+                      });
+                      return true;
+                    },
+                    child: picker,
                   );
                 },
               ),
@@ -1118,7 +1083,7 @@ class _LyricsHueSliderState extends State<_LyricsHueSlider> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        return GestureDetector(
+        final slider = GestureDetector(
           behavior: HitTestBehavior.translucent,
           onPanDown: (details) => _updateValue(details.localPosition.dx, width),
           onPanUpdate: (details) =>
@@ -1168,6 +1133,22 @@ class _LyricsHueSliderState extends State<_LyricsHueSlider> {
             ),
           ),
         );
+        if (!AppLayoutSettings.tvMode.value) return slider;
+        return TvFocusable(
+          borderRadius: BorderRadius.circular(8),
+          onActivate: () {},
+          onDirectionalKey: (key) {
+            final delta = key == LogicalKeyboardKey.arrowRight
+                ? 3.0
+                : key == LogicalKeyboardKey.arrowLeft
+                    ? -3.0
+                    : 0.0;
+            if (delta == 0) return false;
+            _updateValue((displayValue + delta) / 360 * width, width);
+            return true;
+          },
+          child: slider,
+        );
       },
     );
   }
@@ -1179,5 +1160,34 @@ class _LyricsHueSliderState extends State<_LyricsHueSlider> {
       _dragValue = next;
     });
     widget.onChanged(next);
+  }
+}
+
+/// 歌词上下边缘渐隐遮罩：上下各约 22% 高度淡出，歌词滑出边界不被硬截断。
+/// 关闭时直接返回 [child]，不创建 ShaderMask（避免无意义的离屏图层）。
+class _LyricEdgeFade extends StatelessWidget {
+  final bool enabled;
+  final Widget child;
+
+  const _LyricEdgeFade({required this.enabled, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return child;
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (rect) => const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: [0.0, 0.22, 0.78, 1.0],
+        colors: [
+          Colors.transparent,
+          Colors.white,
+          Colors.white,
+          Colors.transparent,
+        ],
+      ).createShader(rect),
+      child: child,
+    );
   }
 }

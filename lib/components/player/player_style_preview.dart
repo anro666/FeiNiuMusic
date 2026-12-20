@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../app/theme/player_art.dart';
+
 import '../../app/state/settings_state.dart';
+import '../../app/state/settings_player_style_state.dart';
+import '../../app/state/song_state.dart';
+import '../common/artwork_widget.dart';
 import '../../pages/player/widgets/player_background.dart';
+import 'theme_stage.dart';
 
 /// Mini preview of the player UI for a given [PlayerStylePreset].
 ///
@@ -14,12 +20,15 @@ class PlayerStylePreview extends StatelessWidget {
   final bool selected;
   final bool fill;
   final bool lyricsOnly;
+  final SongEntity? song;
 
   static const String _sampleTitle = '逆光';
   static const String _sampleArtist = '孙燕姿';
   static const String sampleCoverAsset =
       'assets/preview/style_preview_cover.jpg';
   static const String _coverAsset = sampleCoverAsset;
+  String get _title => song?.title.trim().isNotEmpty == true ? song!.title.trim() : _sampleTitle;
+  String get _artist => song?.artistDisplayName.isNotEmpty == true ? song!.artistDisplayName : _sampleArtist;
 
   const PlayerStylePreview({
     super.key,
@@ -27,6 +36,7 @@ class PlayerStylePreview extends StatelessWidget {
     this.selected = true,
     this.fill = false,
     this.lyricsOnly = false,
+    this.song,
   });
 
   @override
@@ -38,6 +48,15 @@ class PlayerStylePreview extends StatelessWidget {
         : switch (preset) {
             PlayerStylePreset.classic => _classicPreview(context, accent),
             PlayerStylePreset.poster => _posterPreview(context, accent),
+            PlayerStylePreset.rotating => _rotatingPreview(context, accent),
+            PlayerStylePreset.immersive ||
+            PlayerStylePreset.magazine ||
+            PlayerStylePreset.vinyl ||
+            PlayerStylePreset.cassette ||
+            PlayerStylePreset.silk ||
+            PlayerStylePreset.planet ||
+            PlayerStylePreset.pendolo =>
+              _themedPreview(context, preset, accent),
           };
 
     // Over the real 流光: no own background / aspect / clip (parent provides).
@@ -117,8 +136,10 @@ class PlayerStylePreview extends StatelessWidget {
   Widget _classicPreviewBody(
     BuildContext context,
     Color accent,
-    bool roundCover,
-  ) {
+    bool roundCover, {
+    bool rotatingStyle = false,
+    bool rotateCover = false,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(9, 6, 9, 8),
@@ -140,12 +161,8 @@ class PlayerStylePreview extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          _titleText(context, _sampleTitle, size: 11),
-          const SizedBox(height: 1),
-          _titleText(context, _sampleArtist, size: 7, secondary: true),
           // 封面占满可用宽度并保持正方形（对应实际播放页 Expanded+Center），
-          // 圆角跟随「圆形封面」开关。水平内边距收窄 → 封面更大
+          // 「黑胶唱片」开关打开时显示为唱片。水平内边距收窄 → 封面更大
           Expanded(
             flex: 8,
             child: Padding(
@@ -157,12 +174,48 @@ class PlayerStylePreview extends StatelessWidget {
                     builder: (context, constraints) {
                       // 预览封面远小于真机封面：圆角按封面尺寸等比缩放，与真实
                       // 播放页观感一致（真机约 12px @ ~320px 封面 ≈ 4%）。
-                      final coverSize = constraints.maxWidth;
-                      final radius = (coverSize * 0.04).clamp(4.0, 12.0);
-                      return _cover(
+                      final coverSize = constraints.maxWidth / (rotatingStyle ? 1 : 1.28);
+                      final radius = rotatingStyle
+                          ? (roundCover ? coverSize / 2 : 0.0)
+                          : (coverSize * 0.04).clamp(4.0, 12.0);
+                      if (!rotatingStyle) {
+                        // 默认布局预览展示封套与侧滑黑胶唱片。
+                        return SizedBox(
+                          width: coverSize * 1.28,
+                          height: coverSize,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Positioned(
+                                right: 0,
+                                child: _vinylDiscPreview(coverSize),
+                              ),
+                              Positioned(
+                                left: 0,
+                                child: SizedBox(
+                                  width: coverSize,
+                                  height: coverSize,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(radius),
+                                    child: _coverArtwork(size: coverSize, radius: radius),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+                      final cover = _cover(
                         accent,
+                        size: coverSize,
                         circle: roundCover,
                         radius: radius,
+                      );
+                      return AnimatedRotation(
+                        turns: rotateCover ? 0.08 : 0,
+                        duration: const Duration(milliseconds: 500),
+                        curve: Curves.easeOutCubic,
+                        child: cover,
                       );
                     },
                   ),
@@ -170,28 +223,253 @@ class PlayerStylePreview extends StatelessWidget {
               ),
             ),
           ),
+          // 标题在封面下方（对应实际播放页的标题行）。
+          const SizedBox(height: 4),
+          _titleText(context, _title, size: 11, centered: rotatingStyle),
+          const SizedBox(height: 1),
+          _titleText(context, _artist, size: 7, secondary: true, centered: rotatingStyle),
           // 迷你歌词预览：封面与控制栏之间上下居中（对应 _MiniLyricsPreview）
           Expanded(
             flex: 2,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                _lyricLine(context, '有一束光 那瞬间', size: 7, centered: true, stretch: true),
+                _lyricLine(
+                  context,
+                  '有一束光 那瞬间',
+                  size: 7,
+                  centered: rotatingStyle,
+                  stretch: true,
+                ),
                 const SizedBox(height: 3),
                 _lyricLine(
                   context,
                   '是什么痛得刺眼',
                   active: true,
                   size: 8,
-                  centered: true,
+                  centered: rotatingStyle,
                   stretch: true,
                 ),
                 const SizedBox(height: 3),
-                _lyricLine(context, '你的视线 是谅解', size: 7, centered: true, stretch: true),
+                _lyricLine(
+                  context,
+                  '你的视线 是谅解',
+                  size: 7,
+                  centered: rotatingStyle,
+                  stretch: true,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 4),
+          _progress(context, times: true),
+          const SizedBox(height: 6),
+          _controls(context, accent),
+          const SizedBox(height: 6),
+          _bottomActions(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _rotatingPreview(BuildContext context, Color accent) =>
+      ValueListenableBuilder<bool>(
+        valueListenable: PlayerBackgroundSettings.rotatingRoundCover,
+        builder: (context, roundCover, _) => ValueListenableBuilder<bool>(
+          valueListenable: PlayerBackgroundSettings.rotateCover,
+          builder: (context, rotateCover, _) => _classicPreviewBody(
+            context,
+            accent,
+            roundCover,
+            rotatingStyle: true,
+            rotateCover: rotateCover,
+          ),
+        ),
+      );
+
+  Widget _themedPreview(
+    BuildContext context,
+    PlayerStylePreset preset,
+    Color accent,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final immersive = preset == PlayerStylePreset.immersive;
+    final magazine = preset == PlayerStylePreset.magazine;
+    final pendolo = preset == PlayerStylePreset.pendolo;
+    final stage = ThemeStage(
+      style: preset,
+      playing: false,
+      progress: .58,
+      song: song,
+      lines: const ['有一束光 那瞬间', '是什么痛得刺眼', '你的视线 是谅解'],
+      active: 1,
+      particleAssetName: immersive && song == null ? _coverAsset : null,
+      cover: _coverArtwork(size: PlayerArt.maxStage),
+    );
+
+    Widget lyricsPreview({bool centered = true, TextAlign? textAlign}) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _lyricLine(
+            context,
+            '有一束光 那瞬间',
+            size: 8,
+            centered: centered,
+            textAlign: textAlign,
+            stretch: true,
+          ),
+          const SizedBox(height: 3),
+          _lyricLine(
+            context,
+            '是什么痛得刺眼',
+            active: true,
+            size: 10,
+            centered: centered,
+            textAlign: textAlign,
+            stretch: true,
+          ),
+          const SizedBox(height: 3),
+          _lyricLine(
+            context,
+            '你的视线 是谅解',
+            size: 8,
+            centered: centered,
+            textAlign: textAlign,
+            stretch: true,
+          ),
+        ],
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 12,
+                color: scheme.onSurfaceVariant,
+              ),
+              const Spacer(),
+              Icon(
+                Icons.more_horiz_rounded,
+                size: 12,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+          if (immersive)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+              child: Column(
+                children: [
+                  Text(
+                    _title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            flex: immersive ? 5 : 6,
+            child: magazine
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 5),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: PlayerArt.editorial.copyWith(
+                                fontSize: 22,
+                                height: 1.05,
+                                color: scheme.onSurface,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: 'serif',
+                                fontSize: 9,
+                              ).copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                          child: Center(child: stage),
+                        ),
+                      ),
+                    ],
+                  )
+                : Center(child: stage),
+          ),
+          if (!immersive && !magazine) ...[
+            const SizedBox(height: 5),
+            _titleText(
+              context,
+              _title,
+              size: 11,
+              centered: true,
+            ),
+            _titleText(
+              context,
+              _artist,
+              size: 7,
+              secondary: true,
+              centered: true,
+            ),
+          ],
+          if (!pendolo) ...[
+            const SizedBox(height: 3),
+            if (magazine)
+              ValueListenableBuilder<String>(
+                valueListenable: PlayerStyleSettings.lyricAlignment,
+                builder: (context, alignment, _) => lyricsPreview(
+                  centered: alignment == 'center',
+                  textAlign: switch (alignment) {
+                    'left' => TextAlign.left,
+                    'right' => TextAlign.right,
+                    _ => TextAlign.center,
+                  },
+                ),
+              )
+            else
+              lyricsPreview(),
+          ],
+          const Spacer(),
           _progress(context, times: true),
           const SizedBox(height: 6),
           _controls(context, accent),
@@ -211,20 +489,9 @@ class PlayerStylePreview extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Image.asset(
-                _coverAsset,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        accent.withValues(alpha: 0.92),
-                        accent.withValues(alpha: 0.5),
-                      ],
-                    ),
-                  ),
+              Positioned.fill(
+                child: ClipRect(
+                  child: _coverArtwork(size: PlayerArt.previewHeight),
                 ),
               ),
               // In fill mode let the cover meet the 流光 directly; otherwise fade
@@ -260,9 +527,14 @@ class PlayerStylePreview extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _titleText(context, _sampleTitle, size: 11),
+                      _titleText(context, _title, size: 11),
                       const SizedBox(height: 2),
-                      _titleText(context, _sampleArtist, size: 7, secondary: true),
+                      _titleText(
+                        context,
+                        _artist,
+                        size: 7,
+                        secondary: true,
+                      ),
                       const SizedBox(height: 8),
                       _lyricLine(context, '有一束光 那瞬间', size: 7),
                       const SizedBox(height: 5),
@@ -299,51 +571,96 @@ class PlayerStylePreview extends StatelessWidget {
     );
   }
 
-  Widget _cover(Color color, {double? size, double? radius, bool circle = false}) {
-    final clip = circle
-        ? ClipOval(
-            child: Image.asset(
-              _coverAsset,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) => Container(
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: color),
-                child: Icon(
-                  Icons.music_note_rounded,
-                  size: (size ?? 62) * 0.4,
-                  color: Colors.white.withValues(alpha: 0.9),
+  Widget _coverArtwork({double size = 62, double radius = 0}) {
+    if (song != null) {
+      return ArtworkWidget(
+        song: song!,
+        size: size,
+        borderRadius: radius,
+        placeholder: const ColoredBox(
+          color: PlayerArt.previewPlaceholder,
+          child: Center(child: Icon(Icons.music_note_rounded)),
+        ),
+      );
+    }
+    return Image.asset(
+      _coverAsset,
+      fit: BoxFit.cover,
+      errorBuilder: (context, error, stackTrace) => const ColoredBox(
+        color: PlayerArt.previewPlaceholder,
+        child: Center(child: Icon(Icons.music_note_rounded)),
+      ),
+    );
+  }
+
+  Widget _vinylDiscPreview(double size) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: PlayerArt.vinylDisc,
+          border: Border.all(color: PlayerArt.vinylRim, width: 1),
+          boxShadow: const [
+            BoxShadow(color: PlayerArt.vinylShadow, blurRadius: 5, offset: Offset(1, 2)),
+          ],
+        ),
+        child: Center(
+          child: Container(
+            width: size * 0.34,
+            height: size * 0.34,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: PlayerArt.vinylLabel,
+              border: Border.all(color: PlayerArt.vinylLabelRim, width: 2),
+            ),
+            child: Center(
+              child: Container(
+                width: size * 0.055,
+                height: size * 0.055,
+                decoration: const BoxDecoration(
+                  color: PlayerArt.vinylDisc,
+                  shape: BoxShape.circle,
                 ),
               ),
             ),
-          )
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _cover(
+    Color color, {
+    double? size,
+    double? radius,
+    bool circle = false,
+    bool spinningCircle = false,
+  }) {
+    final liveCover = _coverArtwork(size: size ?? 62, radius: radius ?? 0);
+    final clip = spinningCircle
+        ? _spinningCover(size ?? 62)
+        : circle
+        ? ClipOval(child: liveCover)
         : ClipRRect(
             borderRadius: BorderRadius.circular(radius ?? 0),
-            child: Image.asset(
-              _coverAsset,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) => Container(
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      color.withValues(alpha: 0.92),
-                      color.withValues(alpha: 0.48),
-                    ],
-                  ),
-                ),
-                child: Icon(
-                  Icons.music_note_rounded,
-                  size: (size ?? 62) * 0.4,
-                  color: Colors.white.withValues(alpha: 0.9),
-                ),
-              ),
-            ),
+            child: liveCover,
           );
     if (size == null) return SizedBox.expand(child: clip);
     return SizedBox(width: size, height: size, child: clip);
   }
+
+  Widget _spinningCover(double size) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: ClipOval(
+        child: _coverArtwork(size: size),
+      ),
+    );
+  }
+
 
   Widget _titleText(
     BuildContext context,
@@ -353,7 +670,7 @@ class PlayerStylePreview extends StatelessWidget {
     bool secondary = false,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Text(
+    final textWidget = Text(
       text,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
@@ -367,6 +684,9 @@ class PlayerStylePreview extends StatelessWidget {
             : scheme.onSurface,
       ),
     );
+    return centered
+        ? SizedBox(width: double.infinity, child: textWidget)
+        : textWidget;
   }
 
   Widget _lyricLine(
@@ -374,6 +694,7 @@ class PlayerStylePreview extends StatelessWidget {
     String text, {
     bool active = false,
     bool centered = false,
+    TextAlign? textAlign,
     bool stretch = false,
     required double size,
   }) {
@@ -382,7 +703,7 @@ class PlayerStylePreview extends StatelessWidget {
       text,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      textAlign: centered ? TextAlign.center : TextAlign.left,
+      textAlign: textAlign ?? (centered ? TextAlign.center : TextAlign.left),
       style: TextStyle(
         fontSize: size,
         height: 1.1,
@@ -442,9 +763,25 @@ class PlayerStylePreview extends StatelessWidget {
       children: [
         bar,
         const SizedBox(height: 4),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [_timeText(context, '1:28'), _timeText(context, '4:29')],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final labels = Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _timeText(context, '1:28'),
+                _timeText(context, '4:29'),
+              ],
+            );
+            if (!constraints.maxWidth.isFinite) return labels;
+            return SizedBox(
+              width: constraints.maxWidth,
+              child: FittedBox(
+                alignment: Alignment.centerLeft,
+                fit: BoxFit.scaleDown,
+                child: labels,
+              ),
+            );
+          },
         ),
       ],
     );

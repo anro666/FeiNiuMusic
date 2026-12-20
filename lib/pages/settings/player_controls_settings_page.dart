@@ -45,6 +45,14 @@ class _PlayerControlsSettingsPageState
           notifier: PlayerBottomActionSettings.showSleepTimer,
           onChanged: PlayerBottomActionSettings.setShowSleepTimer,
         );
+      case 'equalizer':
+        return _BottomActionConfig(
+          key: key,
+          title: '均衡器按钮',
+          subtitle: '在播放页底栏打开均衡器',
+          notifier: PlayerBottomActionSettings.showEqualizer,
+          onChanged: PlayerBottomActionSettings.setShowEqualizer,
+        );
       case 'playlist':
         return _BottomActionConfig(
           key: key,
@@ -102,20 +110,38 @@ class _PlayerControlsSettingsPageState
               ValueListenableBuilder<int>(
                 valueListenable: AppPlaybackQueueSettings.maxQueueLength,
                 builder: (context, limit, _) {
+                  // 低队列数量时提供更细的调节粒度，数量越大步进越大：
+                  // 10–100 每次 10 首，100–500 每次 25 首，500–1000 每次 50 首。
+                  final queueLimits = <int>[
+                    ...List<int>.generate(10, (index) => (index + 1) * 10),
+                    ...List<int>.generate(16, (index) => 125 + index * 25),
+                    ...List<int>.generate(10, (index) => 550 + index * 50),
+                  ];
+                  final sliderIndex = queueLimits.indexOf(limit);
+                  final currentIndex = sliderIndex >= 0
+                      ? sliderIndex
+                      : queueLimits.indexOf(
+                          queueLimits.reduce(
+                            (a, b) =>
+                                (a - limit).abs() <= (b - limit).abs() ? a : b,
+                          ),
+                        );
                   return AppSettingSlider(
                     title: '播放队列上限',
                     description: '播放队列最多保留的歌曲数，超出后自动裁剪（10–1000）',
-                    value: limit.toDouble(),
-                    min: AppPlaybackQueueSettings.minQueueLimit.toDouble(),
-                    max: AppPlaybackQueueSettings.maxQueueLimit.toDouble(),
-                    // 每格 50 首：刻度清晰（与缓存上限滑块一致的有刻度观感）
-                    divisions:
-                        (AppPlaybackQueueSettings.maxQueueLimit -
-                            AppPlaybackQueueSettings.minQueueLimit) ~/
-                        50,
+                    value: currentIndex.toDouble(),
+                    min: 0,
+                    max: (queueLimits.length - 1).toDouble(),
+                    divisions: queueLimits.length - 1,
                     valueText: '$limit 首',
                     onChanged: (value) {
-                      AppPlaybackQueueSettings.setMaxQueueLength(value.round());
+                      final index = value.round().clamp(
+                        0,
+                        queueLimits.length - 1,
+                      );
+                      AppPlaybackQueueSettings.setMaxQueueLength(
+                        queueLimits[index],
+                      );
                     },
                   );
                 },
@@ -126,9 +152,8 @@ class _PlayerControlsSettingsPageState
                   return AppSettingTile(
                     title: '不与其他应用一起播放',
                     subtitle:
-                        '开启后将不会与其他应用一起播放，注意此功能可能受你的设备系统影响而不起作用，'
-                        '如 Hyper OS 中在声音助手中开启允许多声音选项会导致此开启状态失效。'
-                        'iOS 端默认开启：关闭后 iOS 锁屏/控制中心/AirPods 的播放控制可能失效',
+                        '开启后将不会与其他应用一起播放，此功能可能受系统影响不起作用，'
+                        'iOS关闭后锁屏/控制中心/AirPods 的播放控制可能失效',
                     trailing: Switch.adaptive(
                       value: enabled,
                       onChanged: (value) {

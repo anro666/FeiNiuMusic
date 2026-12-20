@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+import 'media_kit_bootstrap.dart';
 import 'player_engine.dart';
 
 Future<void> seekMediaKitWhenLoaded({
@@ -142,6 +143,7 @@ class MediaKitEngine implements PlayerEngine {
   @override
   Future<void> init() async {
     if (_player != null || _disposed) return;
+    MediaKitBootstrap.ensureInitialized();
     // 默认 error 级别：mpv trace 会在每个音频帧打 demux/缓存日志（即便未播放
     // 也会刷屏，拖慢低端设备）。需要诊断 media_kit 加载/解码问题时再临时开 trace。
     final player = mk.Player(
@@ -157,7 +159,8 @@ class MediaKitEngine implements PlayerEngine {
     // 应用自己的 StreamCacheService 仍负责完整歌曲落盘，Flutter UI
     // 使用服务器封面，因此禁用 mpv 封面显示不会影响播放页。
     if (defaultTargetPlatform == TargetPlatform.macOS ||
-        defaultTargetPlatform == TargetPlatform.windows) {
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux) {
       final dynamic nativePlayer = player.platform;
       await configureMediaKitDesktopAudioOnly(
         setProperty: (property, value) async {
@@ -360,6 +363,75 @@ class MediaKitEngine implements PlayerEngine {
   }
 
   @override
+  Future<void> setEqualizer({
+    required bool enabled,
+    required List<double> gainsDb,
+    required double inputGainDb,
+    required double outputGainDb,
+    required bool loudnessNormalizationEnabled,
+    required double targetLufs,
+    required double peakCeilingDb,
+  }) async {
+    await init();
+    final player = _player;
+    if (player == null) return;
+    final dynamic nativePlayer = player.platform;
+
+    const frequencies = [
+      31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000,
+    ];
+    final filters = <String>[];
+    if (enabled) {
+      final inputGain = inputGainDb.clamp(-12, 12).toDouble();
+      // 输入增益位于 EQ 之前；输出增益位于 EQ 之后，两者是真正独立的增益级。
+      if (inputGain.abs() >= 0.01) {
+        filters.add('volume=${inputGain.toStringAsFixed(2)}dB');
+      }
+      for (var i = 0; i < frequencies.length; i++) {
+        final requested = i < gainsDb.length ? gainsDb[i] : 0.0;
+        final gain = requested.clamp(-12, 12).toStringAsFixed(2);
+        filters.add('equalizer=f=${frequencies[i]}:t=o:w=1:g=$gain');
+      }
+    }
+    // FFmpeg loudnorm 单遍动态模式：不需要预扫描或完整下载远程歌曲。
+    // 它会在播放中跟踪节目响度，目标值与 true-peak ceiling 均可配置。
+    if (loudnessNormalizationEnabled) {
+      final target = targetLufs.clamp(-24, -10).toStringAsFixed(1);
+      final peak = peakCeilingDb.clamp(-9, 0).toStringAsFixed(1);
+      filters.add('loudnorm=I=$target:TP=$peak:LRA=11:linear=false');
+    }
+    // 输出增益放在响度标准化之后，保留用户对最终音量的独立控制。
+    if (enabled && outputGainDb.abs() >= 0.01) {
+      filters.add(
+        'volume=${outputGainDb.clamp(-12, 12).toStringAsFixed(2)}dB',
+      );
+    }
+
+    // 关闭 EQ 时即使响度标准化仍开启，也是在播放中替换整条 lavfi 链。
+    // 这条路径此前没有淡出保护，是关闭 EQ 后仍可能出现瞬态爆音的回归点。
+    final filterValue =
+        filters.isEmpty ? '' : 'lavfi=[${filters.join(",")}]';
+    final volume = player.state.volume;
+    final shouldFade = !enabled && player.state.playing && volume > 0;
+    try {
+      if (shouldFade) {
+        for (var step = 3; step >= 0; step--) {
+          await player.setVolume(volume * step / 4);
+          await Future<void>.delayed(const Duration(milliseconds: 12));
+        }
+      }
+      await nativePlayer.setProperty('af', filterValue);
+    } finally {
+      if (shouldFade) {
+        for (var step = 1; step <= 4; step++) {
+          await player.setVolume(volume * step / 4);
+          await Future<void>.delayed(const Duration(milliseconds: 12));
+        }
+      }
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     _disposed = true;
     _playRequested = false;
@@ -522,18 +594,24 @@ class MediaKitEngine implements PlayerEngine {
   }
 
   @override
-  Future<void> insertItem(int index, EngineItem item) async {
-    final p = _player;
-    if (p == null) return;
-    await p.add((item as MediaKitItem).media);
-  }
+  Future<void> insertItem(int index, EngineItem item) =>
+      insertItems(index, [item]);
 
   @override
   Future<void> insertItems(int index, List<EngineItem> items) async {
     final p = _player;
-    if (p == null) return;
+    if (p == null || items.isEmpty) return;
+
+    // media_kit 的公开 API 只有 add，没有 insert。先追加，再通过 move
+    // 移到目标位置；不会重新 open playlist，也不会中断当前媒体播放。
+    final startIndex = p.state.playlist.medias.length;
     for (final item in items) {
       await p.add((item as MediaKitItem).media);
+    }
+    if (index < startIndex) {
+      for (var i = 0; i < items.length; i++) {
+        await p.move(startIndex, index + i);
+      }
     }
   }
 
