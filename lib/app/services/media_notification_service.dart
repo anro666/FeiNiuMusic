@@ -887,6 +887,18 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     if (results.isNotEmpty) await _playBrowseMediaId(results.first.id);
   }
 
+  /// 会话进度锚点：播放中用引擎实时进度（见 [PlayerService.livePosition]），
+  /// 其余情况回退快照。
+  Duration _anchoredPosition(PlaybackSnapshot snap) {
+    if (!snap.isPlaying) return snap.position;
+    final live = player.livePosition;
+    if (live <= Duration.zero && snap.position > Duration.zero) {
+      // 引擎未就绪（返回 0）时不回退进度，避免副屏歌词被拉回开头。
+      return snap.position;
+    }
+    return live;
+  }
+
   PlaybackState _stateFromSnap(PlaybackSnapshot snap) {
     final playing = snap.isPlaying;
     final queueIndex = _publishedQueueIds.indexOf(snap.song?.id ?? '');
@@ -946,7 +958,14 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
       androidCompactActionIndices: const [0, 1, 2],
       processingState: processing,
       playing: playing,
-      updatePosition: snap.position,
+      // 锚点精度修复：updateTime 在 PlaybackState 构造时取 now，而
+      // snap.position 来自 250ms 节流快照，两者错位会让系统媒体会话的
+      // (position, lastPositionUpdateTime) 锚点天然滞后 250~400ms。跑跑桌面
+      // 按锚点外推副屏歌词 → 整体慢一拍；滞后越过桌面 300ms 推送死区时，
+      // 每次状态发布都把副屏歌词拉回去重推 → 反复进退。播放中直查引擎取
+      // 实时 position 与 updateTime 对齐；直查失败（引擎未就绪返回 0）或
+      // 暂停时回退快照值，避免把副屏拉回开头。
+      updatePosition: _anchoredPosition(snap),
       bufferedPosition: snap.bufferedPosition,
       // 系统媒体进度按 speed 外推剩余播放时间：倍速播放时必须同步真实倍率，
       // 否则通知栏/Android Auto 的进度条以 1× 估算、随倍速漂移。

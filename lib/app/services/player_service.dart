@@ -232,6 +232,18 @@ class PlayerService with WidgetsBindingObserver {
   Timer? _statsFlushTimer;
 
   ValueNotifier<Duration> get position => _state.position;
+
+  /// 引擎实时进度：直查底层播放器（just_audio / media_kit 的 live position），
+  /// 不经过 [snapshot] 的 250ms 节流。
+  ///
+  /// 系统媒体会话的进度锚点是 `(updatePosition, updateTime)` 二元组，桌面端
+  /// （跑跑桌面等）按它外推副屏歌词。`updateTime` 在 PlaybackState 构造时取
+  /// now，而 [position]（ValueNotifier）可能滞后 250ms+，若用它当
+  /// updatePosition，锚点天然滞后 → 副屏歌词整体慢一拍；滞后越过桌面 300ms
+  /// 推送死区时，每次状态发布会把副屏歌词拉回去重推，表现为反复进退。
+  /// 需要"此刻的进度"时（会话锚点、断点续播判断）用本 getter。
+  Duration get livePosition => _activeEngine.position;
+
   ValueNotifier<Duration?> get duration => _state.duration;
   ValueNotifier<Duration> get bufferedPosition => _state.bufferedPosition;
   ValueNotifier<bool> get isPlaying => _state.isPlaying;

@@ -27,7 +27,7 @@ class MediaNotificationSettings {
   /// 只在加载完成时写一次、播放期间 title/artist/album/封面完全不变，所以
   /// 不会每行歌词重放一次入场动画。飞牛默认把歌词逐行写进 title / artist /
   /// displaySubtitle，每句都是一次元数据变更，桌面当成换歌，于是整页跳。
-  static final ValueNotifier<bool> carHomeLyrics = ValueNotifier(false);
+  static final ValueNotifier<bool> carHomeLyrics = ValueNotifier(true);
 
   /// 「零跑方向盘控制」：接收车机的方向盘媒体键广播
   /// `com.leapmotor.steerwheelcontrol.media`（`action` 1/4/7 = 上一首 / 下一首 /
@@ -52,7 +52,7 @@ class MediaNotificationSettings {
     showFavoriteAction.value = prefs.getBool(_prefsShowFavoriteAction) ?? true;
     carBluetoothLyrics.value =
         prefs.getBool(_prefsCarBluetoothLyrics) ?? false;
-    carHomeLyrics.value = prefs.getBool(_prefsCarHomeLyrics) ?? false;
+    carHomeLyrics.value = prefs.getBool(_prefsCarHomeLyrics) ?? true;
     leapmotorWheel.value = prefs.getBool(_prefsLeapmotorWheel) ?? false;
   }
 
