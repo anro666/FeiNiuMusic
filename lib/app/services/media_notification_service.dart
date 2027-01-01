@@ -146,6 +146,16 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   String? _lastMediaItemKey;
   String? _lastPlaybackStateKey;
 
+  /// 跑跑桌面协议：队列逐曲本地封面缓存（song.id → content:///file:// URI）。
+  /// 桌面加载队列封面不带认证头（HttpURLConnection 直连），远程 URL 读不了；
+  /// 只有本地落盘的封面（自家 FileProvider 的 content:// 或 file://）才能
+  /// 被 [com.carhome.media.x.f] 的 ContentResolver 分支读取。
+  final Map<String, Uri> _queueCoverArtUris = <String, Uri>{};
+
+  /// 本会话内解析失败（离线/NAS 不在）的歌曲，避免每次快照都重试。
+  final Set<String> _queueCoverFailedIds = <String>{};
+  Future<void>? _queueCoverWarmFuture;
+
   /// 歌词行合并定时器：连续歌词行（逐字歌词、快速切行）合并成一次发布，
   /// 避免把车机刷成连帧。尾随触发，保证最后一行不会丢。
   Timer? _lyricPublishTimer;
@@ -370,13 +380,18 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
   /// Bitmap。队列/浏览条目（[current] 为 false）仍用 content://，供
   /// Android Auto 等外部进程读取。
   MediaItem _itemFromSong(SongEntity song, {bool current = false}) {
-    // artUri: 当前曲目优先 file:// 本地路径；队列/浏览用 content://。
+    // artUri: 当前曲目优先 file:// 本地路径；队列条目用「逐曲本地封面缓存」
+    // （content:// / file://，外部进程如跑跑桌面 / Android Auto 无需认证头
+    // 即可经 ContentResolver 读取）；缓存未就绪时回退带认证头的远程 URL
+    // （跑跑桌面读不了远程 URL，由 [_warmQueueCovers] 异步补齐后重新发布）。
     Uri? artUri;
     if (song.coverId != null && song.coverId!.isNotEmpty) {
       if (current && _cachedCoverPath != null && _cachedCoverPath!.isNotEmpty) {
         artUri = Uri.file(_cachedCoverPath!);
-      } else if (_cachedCoverUri != null) {
+      } else if (current && _cachedCoverUri != null) {
         artUri = _cachedCoverUri;
+      } else if (_queueCoverArtUris[song.id] != null) {
+        artUri = _queueCoverArtUris[song.id];
       } else {
         // 本地封面尚未就绪时发远程 URL，audio_service 会自动下载并缓存
         artUri = Uri.tryParse(
@@ -1162,20 +1177,112 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _lastQueueKey = queueKey;
     _publishedQueueIds = sessionQueue.map((song) => song.id).toList();
     queue.add(items);
+    // 跑跑桌面协议：异步补齐队列封面的本地缓存，逐首就绪后重发队列
+    // （queueKey 含 artUri，无变化时下面的去重会拦住重复发布）。
+    _warmQueueCovers(sessionQueue);
+  }
+
+  /// 为队列歌曲逐首下载封面到本地缓存并登记 [_queueCoverArtUris]。
+  ///
+  /// 桌面端只读队列前 30 项的封面（com.carhome.media.x.e: take(list, 30)），
+  /// 因此配合开窗（[_windowQueueForPaopao]）只需要暖前 30 首。串行下载避免
+  /// 一次性压垮 NAS；解析完成后每首重发一次队列（无变化时被 queueKey 去重）。
+  void _warmQueueCovers(List<SongEntity> songs) {
+    if (!MediaNotificationSettings.carHomeLyrics.value) return;
+    if (_queueCoverWarmFuture != null) return;
+    final pending = songs
+        .take(_paopaoQueueWindow)
+        .where((song) => !_queueCoverArtUris.containsKey(song.id))
+        .where((song) => !_queueCoverFailedIds.contains(song.id))
+        .where((song) => song.coverId != null && song.coverId!.isNotEmpty)
+        .toList();
+    if (pending.isEmpty) return;
+    _queueCoverWarmFuture = _resolveQueueCovers(pending);
+  }
+
+  Future<void> _resolveQueueCovers(List<SongEntity> pending) async {
+    try {
+      for (final song in pending) {
+        try {
+          final localPath = await CoverLocalCache.downloadToLocal(
+            song.coverId!,
+            updatedAt: song.updatedAt,
+            size: _systemCoverSize,
+          );
+          if (localPath != null && localPath.isNotEmpty) {
+            final uri = await CoverLocalCache.contentUriForPath(localPath);
+            _queueCoverArtUris[song.id] = uri ?? Uri.file(localPath);
+            // 清掉 identical() 快路径缓存，强制 _syncQueue 重建 MediaItem：
+            // artUri 变化会让 queueKey 去重放行，重新发布队列。
+            _lastQueueSource = null;
+            _syncQueue(player.snapshot.value);
+          } else {
+            _queueCoverFailedIds.add(song.id);
+          }
+        } catch (_) {
+          _queueCoverFailedIds.add(song.id);
+        }
+        // 播放中快照仍在持续触发 _syncQueue；warm 完成前不再排队新任务，
+        // 一轮结束后下次快照自然续跑剩余部分。
+        if (_queueCoverWarmFuture == null) return;
+      }
+    } finally {
+      _queueCoverWarmFuture = null;
+    }
   }
 
   List<SongEntity> _queueForMediaSession(PlaybackSnapshot snap) {
     if (!player.roamActive || snap.queue.isEmpty) {
       _roamQueueAnchorId = null;
       _stableRoamQueue = null;
-      return snap.queue;
+      return _windowQueueForPaopao(snap.queue);
     }
     final anchorId = snap.queue.first.id;
     if (_roamQueueAnchorId != anchorId || _stableRoamQueue == null) {
       _roamQueueAnchorId = anchorId;
       _stableRoamQueue = List<SongEntity>.unmodifiable(snap.queue.take(2));
     }
-    return _stableRoamQueue!;
+    return _windowQueueForPaopao(_stableRoamQueue!);
+  }
+
+  /// 跑跑桌面（carhome）只为队列**前 30 项**加载封面
+  /// （com.carhome.media.x.e → take(list, 30)），且其副屏「多专辑翻页」的
+  /// 页面 = 当前曲目前后各取若干队列项。长队列（全部歌曲随机播放）下，
+  /// 深处曲目的翻页会落在 30 项封面预算之外 → 全是空白页。
+  ///
+  /// 因此「副屏歌词·跑跑协议」开启且队列超过 30 首时，把发布给系统媒体
+  /// 会话的队列**开窗**到当前曲目 ±15 首（共 30 首）：所有翻页都落在封面
+  /// 预算内，切歌时窗口随 currentIndex 滑动。PlaybackState 的 queueIndex
+  /// 本就按已发布队列（_publishedQueueIds）计算，桌面据此定位当前页，无需
+  /// 额外处理；skipToQueueItem 同样按已发布队列映射回真实索引。
+  static const int _paopaoQueueWindow = 30;
+
+  List<SongEntity>? _paopaoWindowCache;
+  String? _paopaoWindowSig;
+
+  List<SongEntity> _windowQueueForPaopao(List<SongEntity> queue) {
+    if (!MediaNotificationSettings.carHomeLyrics.value) return queue;
+    if (queue.length <= _paopaoQueueWindow) return queue;
+    final rawIndex = player.currentIndex.value;
+    final index = rawIndex < 0
+        ? 0
+        : (rawIndex >= queue.length ? queue.length - 1 : rawIndex);
+    var start = index - _paopaoQueueWindow ~/ 2;
+    if (start < 0) start = 0;
+    if (start + _paopaoQueueWindow > queue.length) {
+      start = queue.length - _paopaoQueueWindow;
+    }
+    final sig =
+        '${queue.length}|$start|${queue[index].id}|${queue.first.id}|'
+        '${queue.last.id}';
+    if (_paopaoWindowCache != null && _paopaoWindowSig == sig) {
+      return _paopaoWindowCache!;
+    }
+    _paopaoWindowSig = sig;
+    _paopaoWindowCache = List<SongEntity>.unmodifiable(
+      queue.sublist(start, start + _paopaoQueueWindow),
+    );
+    return _paopaoWindowCache!;
   }
 
   void _syncMediaItem() {
@@ -1394,6 +1501,19 @@ class _FeiNiuAudioHandler extends BaseAudioHandler
     _debugLog('skipToQueueItem action index=$index');
     // Android Auto / 系统媒体中心的队列列表点选曲目时调用，
     // 必须真正跳到对应索引（原实现恒为 next()，点队列无效）。
+    // 跑跑协议开启且长队列时，发布给会话的队列是当前曲目 ±15 的开窗视图
+    // （[_windowQueueForPaopao]）：外部传入的 index 是「已发布队列」的相对
+    // 索引，需按 _publishedQueueIds 映射回真实队列索引，不能直接透传。
+    final ids = _publishedQueueIds;
+    if (MediaNotificationSettings.carHomeLyrics.value &&
+        ids.isNotEmpty &&
+        index >= 0 &&
+        index < ids.length) {
+      final songId = ids[index];
+      final queue = player.snapshot.value.queue;
+      final realIndex = queue.indexWhere((song) => song.id == songId);
+      if (realIndex >= 0) return player.skipToIndex(realIndex);
+    }
     return player.skipToIndex(index);
   }
 
